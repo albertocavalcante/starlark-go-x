@@ -130,3 +130,56 @@ func TestStatementCoveragePreservesResultsAndReturnsCopies(t *testing.T) {
 		}
 	}
 }
+
+func TestStatementCoverageStepAccounting(t *testing.T) {
+	src := "def f():\n    n = 0\n    for i in range(8):\n        if i == 3:\n            continue\n        n += i\n    return n\nresult = f()\n"
+	for _, limit := range []uint64{50, 100000} {
+		var baselineSteps uint64
+		var baselineError, baselineResult string
+		for _, enabled := range []bool{false, true} {
+			_, program, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: enabled}, "steps.star", src, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			thread := &starlark.Thread{}
+			thread.SetMaxExecutionSteps(limit)
+			globals, runErr := program.Init(thread, nil)
+			result := ""
+			if value, ok := globals["result"]; ok {
+				result = value.String()
+			}
+			message := fmt.Sprint(runErr)
+			if !enabled {
+				baselineSteps, baselineError, baselineResult = thread.ExecutionSteps(), message, result
+				continue
+			}
+			if thread.ExecutionSteps() != baselineSteps || message != baselineError || result != baselineResult {
+				t.Errorf("limit=%d: instrumented steps=%d err=%s result=%q; baseline steps=%d err=%s result=%q", limit, thread.ExecutionSteps(), message, result, baselineSteps, baselineError, baselineResult)
+			}
+		}
+		if limit == 50 && !strings.Contains(baselineError, "too many steps") {
+			t.Fatalf("low limit did not cancel: %s", baselineError)
+		}
+		if limit == 100000 && baselineResult != "25" {
+			t.Fatalf("unexpected result %q (%s)", baselineResult, baselineError)
+		}
+	}
+}
+
+func TestStatementCoverageExcludesUnreachableNestedDef(t *testing.T) {
+	src := "def outer():\n    def reachable():\n        uncalled = 2\n    return\n    def dead():\n        unreachable = 1\nouter()\n"
+	_, program, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: true}, "dead.star", src, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := map[int32]bool{}
+	for _, pos := range program.StatementPositions() {
+		lines[pos.Line] = true
+	}
+	if lines[5] || lines[6] {
+		t.Fatalf("unreachable nested function included: %v", lines)
+	}
+	if !lines[2] || !lines[3] {
+		t.Fatalf("uncalled reachable function missing: %v", lines)
+	}
+}

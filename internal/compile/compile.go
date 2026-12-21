@@ -315,10 +315,16 @@ type Program struct {
 	Names             []string  // names of attributes and predeclared variables
 	Constants         []any     // = string | int64 | float64 | *big.Int | Bytes
 	Functions         []*Funcode
-	Globals           []Binding                // for error messages and tracing
-	Toplevel          *Funcode                 // module initialization function
-	Recursion         bool                     // disable recursion check for functions in this file
-	StatementCoverage map[*Funcode][]Statement // nil unless instrumented; not serialized
+	Globals           []Binding             // for error messages and tracing
+	Toplevel          *Funcode              // module initialization function
+	Recursion         bool                  // disable recursion check for functions in this file
+	StatementCoverage map[*Funcode]Coverage // nil unless instrumented; not serialized
+}
+
+// Coverage contains metadata for reachable bytecode in one function.
+type Coverage struct {
+	Statements []Statement
+	Functions  []uint32 // indices referenced by reachable MAKEFUNC instructions
 }
 
 // Statement records a compiler-emitted statement-entry instruction.
@@ -363,7 +369,7 @@ type pclinecol struct {
 // StatementAt reports an exact statement-entry marker, not a surrounding
 // position inferred from the ordinary error-location table.
 func (fn *Funcode) StatementAt(pc uint32) (syntax.Position, bool) {
-	statements := fn.Prog.StatementCoverage[fn]
+	statements := fn.Prog.StatementCoverage[fn].Statements
 	i := sort.Search(len(statements), func(i int) bool { return statements[i].PC >= pc })
 	if i < len(statements) && statements[i].PC == pc {
 		return statements[i].Pos, true
@@ -531,7 +537,7 @@ func FileWithStatementCoverage(opts *syntax.FileOptions, stmts []syntax.Stmt, po
 		functions: make(map[*Funcode]uint32),
 	}
 	if enabled {
-		pcomp.prog.StatementCoverage = make(map[*Funcode][]Statement)
+		pcomp.prog.StatementCoverage = make(map[*Funcode]Coverage)
 	}
 	pcomp.prog.Toplevel = pcomp.function(name, pos, stmts, locals, nil)
 
@@ -776,9 +782,16 @@ func (fcomp *fcomp) generate(blocks []*block, codelen uint32) {
 		}
 		pc := b.addr
 		for _, insn := range b.insns {
-			if fcomp.pcomp.prog.StatementCoverage != nil && insn.op == NOP && insn.arg != 0 {
+			if fcomp.pcomp.prog.StatementCoverage != nil && (insn.op == MAKEFUNC || (insn.op == NOP && insn.arg != 0)) {
 				coverage := fcomp.pcomp.prog.StatementCoverage
-				coverage[fcomp.fn] = append(coverage[fcomp.fn], Statement{PC: pc, Pos: fcomp.statementPositions[insn.arg-1]})
+				entry := coverage[fcomp.fn]
+				switch {
+				case insn.op == NOP && insn.arg != 0:
+					entry.Statements = append(entry.Statements, Statement{PC: pc, Pos: fcomp.statementPositions[insn.arg-1]})
+				case insn.op == MAKEFUNC:
+					entry.Functions = append(entry.Functions, insn.arg)
+				}
+				coverage[fcomp.fn] = entry
 			}
 			if insn.line != 0 {
 				// Instruction has a source position.  Delta-encode it.

@@ -339,8 +339,10 @@ type Program struct {
 // CompileOptions controls optional compiler instrumentation. Its zero value
 // preserves ordinary compilation and execution behavior.
 type CompileOptions struct {
-	// StatementCoverage inserts statement-entry instructions. They add
-	// interpreter steps and can therefore affect explicit step limits.
+	// StatementCoverage inserts statement-entry instructions. These NOPs do
+	// not directly charge steps. A marker makes its basic block nonempty,
+	// which can change jump threading and placement of backedge step checks;
+	// identical step counts for every program are therefore not guaranteed.
 	StatementCoverage bool
 }
 
@@ -355,16 +357,28 @@ var ErrInstrumentedProgramSerialization = errors.New("cannot serialize a stateme
 // as unreachable are excluded. Each marker counts statement entry, not every
 // reevaluation of a loop condition.
 func (prog *Program) StatementPositions() []syntax.Position {
+	if prog.compiled.StatementCoverage == nil {
+		return nil
+	}
 	var result []syntax.Position
-	appendFunc := func(fn *compile.Funcode) {
-		for _, stmt := range prog.compiled.StatementCoverage[fn] {
+	seen := make(map[*compile.Funcode]bool)
+	var visit func(*compile.Funcode)
+	visit = func(fn *compile.Funcode) {
+		if seen[fn] {
+			return
+		}
+		seen[fn] = true
+		metadata := prog.compiled.StatementCoverage[fn]
+		for _, stmt := range metadata.Statements {
 			result = append(result, stmt.Pos)
 		}
+		for _, index := range metadata.Functions {
+			if uint64(index) < uint64(len(prog.compiled.Functions)) {
+				visit(prog.compiled.Functions[index])
+			}
+		}
 	}
-	appendFunc(prog.compiled.Toplevel)
-	for _, fn := range prog.compiled.Functions {
-		appendFunc(fn)
-	}
+	visit(prog.compiled.Toplevel)
 	return result
 }
 
