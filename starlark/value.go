@@ -779,8 +779,18 @@ func (fn *Function) Position() syntax.Position { return fn.funcode.Pos }
 // TODO(upstream): trim verbose comments to match codebase style before proposing.
 func (fn *Function) PositionAt(pc uint32) syntax.Position { return fn.funcode.Position(pc) }
 
-func (fn *Function) NumParams() int { return fn.funcode.NumParams }
-func (fn *Function) NumKwonlyParams() int      { return fn.funcode.NumKwonlyParams }
+// CodeLen returns the exact byte length of the compiled instruction stream.
+// A program counter at or beyond this bound is not an instruction.
+func (fn *Function) CodeLen() int { return len(fn.funcode.Code) }
+
+// StatementAt reports an opt-in statement-entry marker at exactly pc.
+// It returns false for normal code and for PCs that are not markers.
+func (fn *Function) StatementAt(pc uint32) (syntax.Position, bool) {
+	return fn.funcode.StatementAt(pc)
+}
+
+func (fn *Function) NumParams() int       { return fn.funcode.NumParams }
+func (fn *Function) NumKwonlyParams() int { return fn.funcode.NumKwonlyParams }
 
 // Param returns the name and position of the ith parameter,
 // where 0 <= i < NumParams().

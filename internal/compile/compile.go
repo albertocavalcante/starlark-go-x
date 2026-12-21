@@ -31,6 +31,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -310,13 +311,20 @@ func (op Opcode) String() string {
 // Programs are serialized by the Program.Encode method,
 // which must be updated whenever this declaration is changed.
 type Program struct {
-	Loads     []Binding // name (really, string) and position of each load stmt
-	Names     []string  // names of attributes and predeclared variables
-	Constants []any     // = string | int64 | float64 | *big.Int | Bytes
-	Functions []*Funcode
-	Globals   []Binding // for error messages and tracing
-	Toplevel  *Funcode  // module initialization function
-	Recursion bool      // disable recursion check for functions in this file
+	Loads             []Binding // name (really, string) and position of each load stmt
+	Names             []string  // names of attributes and predeclared variables
+	Constants         []any     // = string | int64 | float64 | *big.Int | Bytes
+	Functions         []*Funcode
+	Globals           []Binding                // for error messages and tracing
+	Toplevel          *Funcode                 // module initialization function
+	Recursion         bool                     // disable recursion check for functions in this file
+	StatementCoverage map[*Funcode][]Statement // nil unless instrumented; not serialized
+}
+
+// Statement records a compiler-emitted statement-entry instruction.
+type Statement struct {
+	PC  uint32
+	Pos syntax.Position
 }
 
 // The type of a bytes literal value, to distinguish from text string.
@@ -352,6 +360,17 @@ type pclinecol struct {
 	line, col int32
 }
 
+// StatementAt reports an exact statement-entry marker, not a surrounding
+// position inferred from the ordinary error-location table.
+func (fn *Funcode) StatementAt(pc uint32) (syntax.Position, bool) {
+	statements := fn.Prog.StatementCoverage[fn]
+	i := sort.Search(len(statements), func(i int) bool { return statements[i].PC >= pc })
+	if i < len(statements) && statements[i].PC == pc {
+		return statements[i].Pos, true
+	}
+	return syntax.Position{}, false
+}
+
 // A Binding is the name and position of a binding identifier.
 type Binding struct {
 	Name string
@@ -371,10 +390,11 @@ type pcomp struct {
 type fcomp struct {
 	fn *Funcode // what we're building
 
-	pcomp *pcomp
-	pos   syntax.Position // current position of generated code
-	loops []loop
-	block *block
+	pcomp              *pcomp
+	pos                syntax.Position // current position of generated code
+	loops              []loop
+	block              *block
+	statementPositions []syntax.Position // marker ID -> source position
 }
 
 type loop struct {
@@ -496,6 +516,11 @@ func Expr(opts *syntax.FileOptions, expr syntax.Expr, name string, locals []*res
 // File compiles the statements of a file into a program.
 // The options must be consistent with those used when parsing stmts.
 func File(opts *syntax.FileOptions, stmts []syntax.Stmt, pos syntax.Position, name string, locals, globals []*resolve.Binding) *Program {
+	return FileWithStatementCoverage(opts, stmts, pos, name, locals, globals, false)
+}
+
+// FileWithStatementCoverage optionally inserts statement-entry markers.
+func FileWithStatementCoverage(opts *syntax.FileOptions, stmts []syntax.Stmt, pos syntax.Position, name string, locals, globals []*resolve.Binding, enabled bool) *Program {
 	pcomp := &pcomp{
 		prog: &Program{
 			Globals:   bindings(globals),
@@ -504,6 +529,9 @@ func File(opts *syntax.FileOptions, stmts []syntax.Stmt, pos syntax.Position, na
 		names:     make(map[string]uint32),
 		constants: make(map[any]uint32),
 		functions: make(map[*Funcode]uint32),
+	}
+	if enabled {
+		pcomp.prog.StatementCoverage = make(map[*Funcode][]Statement)
 	}
 	pcomp.prog.Toplevel = pcomp.function(name, pos, stmts, locals, nil)
 
@@ -748,6 +776,10 @@ func (fcomp *fcomp) generate(blocks []*block, codelen uint32) {
 		}
 		pc := b.addr
 		for _, insn := range b.insns {
+			if fcomp.pcomp.prog.StatementCoverage != nil && insn.op == NOP && insn.arg != 0 {
+				coverage := fcomp.pcomp.prog.StatementCoverage
+				coverage[fcomp.fn] = append(coverage[fcomp.fn], Statement{PC: pc, Pos: fcomp.statementPositions[insn.arg-1]})
+			}
 			if insn.line != 0 {
 				// Instruction has a source position.  Delta-encode it.
 				// See Funcode.Position for the encoding.
@@ -1048,6 +1080,20 @@ func (fcomp *fcomp) stmts(stmts []syntax.Stmt) {
 }
 
 func (fcomp *fcomp) stmt(stmt syntax.Stmt) {
+	if fcomp.pcomp.prog.StatementCoverage != nil {
+		// Literal expression statements are deliberately omitted by the normal
+		// compiler and do not represent executable work, including docstrings.
+		literal := false
+		if expr, ok := stmt.(*syntax.ExprStmt); ok {
+			_, literal = expr.X.(*syntax.Literal)
+		}
+		pos := syntax.Start(stmt)
+		if !literal && pos.Line > 0 {
+			fcomp.statementPositions = append(fcomp.statementPositions, pos)
+			// The argument is a compile-time marker ID, not a bytecode operand.
+			fcomp.block.insns = append(fcomp.block.insns, insn{op: NOP, arg: uint32(len(fcomp.statementPositions))})
+		}
+	}
 	switch stmt := stmt.(type) {
 	case *syntax.ExprStmt:
 		if _, ok := stmt.X.(*syntax.Literal); ok {
