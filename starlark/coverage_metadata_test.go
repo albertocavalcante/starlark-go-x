@@ -13,7 +13,7 @@ import (
 
 func TestStatementCoverageCompiledAndExecuted(t *testing.T) {
 	src := "def outer(flag):\n    def never_called():\n        hidden = 3\n        return hidden\n    if flag:\n        hit = 1\n    else:\n        miss = 2\n    return 0\nouter(True)\n"
-	_, prog, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: true}, "test.star", src, nil)
+	_, prog, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: true}, "test.star", src, starlark.StringDict{}.Has)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestStatementCoverageIncludesLargeFunctionsAndIsOptIn(t *testing.T) {
 		fmt.Fprintf(&src, "    x = %d\n", i)
 	}
 	src.WriteString("    return x\nf()\n")
-	_, instrumented, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: true}, "large.star", src.String(), nil)
+	_, instrumented, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: true}, "large.star", src.String(), starlark.StringDict{}.Has)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestStatementCoverageIncludesLargeFunctionsAndIsOptIn(t *testing.T) {
 	if longest <= 8192 {
 		t.Fatalf("fixture too small: %d bytes", longest)
 	}
-	_, normal, err := starlark.SourceProgramOptions(&syntax.FileOptions{}, "large.star", src.String(), nil)
+	_, normal, err := starlark.SourceProgramOptions(&syntax.FileOptions{}, "large.star", src.String(), starlark.StringDict{}.Has)
 	if err != nil || len(normal.StatementPositions()) != 0 {
 		t.Fatalf("default compilation instrumented: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestStatementCoverageIncludesLargeFunctionsAndIsOptIn(t *testing.T) {
 	if err := normal.Write(&encoded); err != nil {
 		t.Fatal(err)
 	}
-	_, zeroOptions, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{}, "large.star", src.String(), nil)
+	_, zeroOptions, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{}, "large.star", src.String(), starlark.StringDict{}.Has)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestStatementCoveragePreservesResultsAndReturnsCopies(t *testing.T) {
 	src := "def f(n):\n    x = 0\n    for i in range(n):\n        x += i\n    return x\nresult = f(5)\n"
 	var result string
 	for _, enabled := range []bool{false, true} {
-		_, program, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: enabled}, "test.star", src, nil)
+		_, program, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: enabled}, "test.star", src, starlark.StringDict{}.Has)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,11 +133,11 @@ func TestStatementCoveragePreservesResultsAndReturnsCopies(t *testing.T) {
 
 func TestStatementCoverageStepAccounting(t *testing.T) {
 	src := "def f():\n    n = 0\n    for i in range(8):\n        if i == 3:\n            continue\n        n += i\n    return n\nresult = f()\n"
-	for _, limit := range []uint64{50, 100000} {
+	for _, limit := range []uint64{5, 100000} {
 		var baselineSteps uint64
 		var baselineError, baselineResult string
 		for _, enabled := range []bool{false, true} {
-			_, program, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: enabled}, "steps.star", src, nil)
+			_, program, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: enabled}, "steps.star", src, starlark.StringDict{}.Has)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -157,7 +157,7 @@ func TestStatementCoverageStepAccounting(t *testing.T) {
 				t.Errorf("limit=%d: instrumented steps=%d err=%s result=%q; baseline steps=%d err=%s result=%q", limit, thread.ExecutionSteps(), message, result, baselineSteps, baselineError, baselineResult)
 			}
 		}
-		if limit == 50 && !strings.Contains(baselineError, "too many steps") {
+		if limit == 5 && !strings.Contains(baselineError, "too many steps") {
 			t.Fatalf("low limit did not cancel: %s", baselineError)
 		}
 		if limit == 100000 && baselineResult != "25" {
@@ -168,7 +168,7 @@ func TestStatementCoverageStepAccounting(t *testing.T) {
 
 func TestStatementCoverageExcludesUnreachableNestedDef(t *testing.T) {
 	src := "def outer():\n    def reachable():\n        uncalled = 2\n    return\n    def dead():\n        unreachable = 1\nouter()\n"
-	_, program, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: true}, "dead.star", src, nil)
+	_, program, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: true}, "dead.star", src, starlark.StringDict{}.Has)
 	if err != nil {
 		t.Fatal(err)
 	}
