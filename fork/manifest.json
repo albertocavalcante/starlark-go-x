@@ -310,6 +310,21 @@
         "go run ./fork -revision HEAD"
       ],
       "upstream_disposition": "stopgap, not for upstream: replace it and the per-instruction execution hook with a statement opcode"
+    },
+    {
+      "id": "runner-selection",
+      "file": "023-runner-selection.patch",
+      "sha256": "5ca8f6ed8174f5de0cdf1a0297a9491cbcdfaf1949706d5457d63532cd347691",
+      "reason": "Run Linux jobs on GitHub-hosted machines by default and accept a self-hosted runner label for one manual run.",
+      "dependencies": [
+        "runmux-routing",
+        "benchmark-fixtures"
+      ],
+      "tests": [
+        "actionlint .github/workflows/tests.yml .github/workflows/recovery.yml .github/workflows/upstream.yml",
+        "go run ./fork -revision HEAD"
+      ],
+      "upstream_disposition": "independent fork API/maintenance"
     }
   ]
 }

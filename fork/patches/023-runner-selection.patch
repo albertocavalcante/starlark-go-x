@@ -1,0 +1,109 @@
+diff --git a/.github/workflows/recovery.yml b/.github/workflows/recovery.yml
+index 8649626245c7cd8732739f486fb508461ac26bcd..9d4497943bd981a219395e2cac304cdbf61e76d3 100644
+--- a/.github/workflows/recovery.yml
++++ b/.github/workflows/recovery.yml
+@@ -6,14 +6,19 @@ on:
+   schedule:
+     - cron: '43 8 * * 1'
+   workflow_dispatch:
++    inputs:
++      runner:
++        description: Label of the Linux runner for this run, for example air-rebaze. Empty uses GitHub's.
++        type: string
++        default: ''
+ permissions:
+   contents: read
+ concurrency:
+-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
++  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+   cancel-in-progress: true
+ jobs:
+   recover:
+-    runs-on: ${{ vars.CI_LINUX_RUNNER || 'air-ci' }}
++    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
+     permissions:
+       contents: read
+     timeout-minutes: 10
+diff --git a/.github/workflows/tests.yml b/.github/workflows/tests.yml
+index 6078cde8bba2150b8c7cbd8b63fef582fc9e7ba9..231f72fd407d29681c79cc1f2461c17973b94793 100644
+--- a/.github/workflows/tests.yml
++++ b/.github/workflows/tests.yml
+@@ -3,15 +3,21 @@ on:
+   push:
+     branches: [trunk]
+   pull_request:
++  workflow_dispatch:
++    inputs:
++      runner:
++        description: Label of the Linux runner for this run, for example air-rebaze. Empty uses GitHub's.
++        type: string
++        default: ''
+ permissions:
+   contents: read
+ concurrency:
+-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
++  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+   cancel-in-progress: true
+ jobs:
+   benchmark-fixtures:
+     name: Benchmark fixtures
+-    runs-on: ${{ vars.CI_LINUX_RUNNER || 'air-ci' }}
++    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
+     permissions:
+       contents: read
+     timeout-minutes: 15
+@@ -35,15 +41,14 @@ jobs:
+           go test -mod=readonly -modfile=fork.go.mod -tags=forkhooks ./...
+           go test -mod=readonly -modfile=current.go.mod -tags=forkhooks,forkbudget ./...
+   runner-check:
+-    runs-on: ${{ vars.CI_LINUX_RUNNER || 'air-ci' }}
++    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
+     permissions: {}
+     timeout-minutes: 5
+     steps:
+-      - name: Verify native unprivileged Linux runner
++      - name: Verify unprivileged Linux runner
+         shell: bash
+         run: |
+           test "$(uname -s)" = Linux
+-          test "$(uname -m)" = aarch64
+           test "$(id -u)" -ne 0
+           printf 'platform=%s/%s uid=%s\n' "$(uname -s)" "$(uname -m)" "$(id -u)"
+   build:
+@@ -55,8 +60,8 @@ jobs:
+       matrix:
+         os: [ubuntu-24.04, macos-15, windows-2025]
+         go-version: [1.25.x, 1.26.x, 1.27.x]
+-    # Linux uses Runmux; native macOS/Windows remain explicit matrix cells.
+-    runs-on: ${{ matrix.os == 'ubuntu-24.04' && (vars.CI_LINUX_RUNNER || 'air-ci') || matrix.os }}
++    # Only the Linux cells follow the runner input.
++    runs-on: ${{ matrix.os == 'ubuntu-24.04' && inputs.runner || matrix.os }}
+     steps:
+       - name: Install Go
+         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+diff --git a/.github/workflows/upstream.yml b/.github/workflows/upstream.yml
+index 32abf6b1969001a5a353c482fb8d878cedfe5e20..6f12f4607524473c88318bf44fa05bdb70626981 100644
+--- a/.github/workflows/upstream.yml
++++ b/.github/workflows/upstream.yml
+@@ -3,14 +3,19 @@ on:
+   schedule:
+     - cron: '23 8 * * 1'
+   workflow_dispatch:
++    inputs:
++      runner:
++        description: Label of the Linux runner for this run, for example air-rebaze. Empty uses GitHub's.
++        type: string
++        default: ''
+ permissions:
+   contents: read
+ concurrency:
+-  group: ${{ github.workflow }}-${{ github.ref }}
++  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+   cancel-in-progress: true
+ jobs:
+   compare:
+-    runs-on: ${{ vars.CI_LINUX_RUNNER || 'air-ci' }}
++    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
+     permissions:
+       contents: read
+     timeout-minutes: 5
