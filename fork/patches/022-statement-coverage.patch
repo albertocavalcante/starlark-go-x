@@ -1,0 +1,467 @@
+diff --git a/internal/compile/compile.go b/internal/compile/compile.go
+index 31f3f12452f2c9f52e7131894ce602544d1e1a9e..a7436e592cfae516e2372bc30986f99ce7d13080 100644
+--- a/internal/compile/compile.go
++++ b/internal/compile/compile.go
+@@ -31,6 +31,7 @@ import (
+ 	"log"
+ 	"os"
+ 	"path/filepath"
++	"sort"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+@@ -310,13 +311,26 @@ func (op Opcode) String() string {
+ // Programs are serialized by the Program.Encode method,
+ // which must be updated whenever this declaration is changed.
+ type Program struct {
+-	Loads     []Binding // name (really, string) and position of each load stmt
+-	Names     []string  // names of attributes and predeclared variables
+-	Constants []any     // = string | int64 | float64 | *big.Int | Bytes
+-	Functions []*Funcode
+-	Globals   []Binding // for error messages and tracing
+-	Toplevel  *Funcode  // module initialization function
+-	Recursion bool      // disable recursion check for functions in this file
++	Loads             []Binding // name (really, string) and position of each load stmt
++	Names             []string  // names of attributes and predeclared variables
++	Constants         []any     // = string | int64 | float64 | *big.Int | Bytes
++	Functions         []*Funcode
++	Globals           []Binding             // for error messages and tracing
++	Toplevel          *Funcode              // module initialization function
++	Recursion         bool                  // disable recursion check for functions in this file
++	StatementCoverage map[*Funcode]Coverage // nil unless instrumented; not serialized
++}
++
++// Coverage contains metadata for reachable bytecode in one function.
++type Coverage struct {
++	Statements []Statement
++	Functions  []uint32 // indices referenced by reachable MAKEFUNC instructions
++}
++
++// Statement records a compiler-emitted statement-entry instruction.
++type Statement struct {
++	PC  uint32
++	Pos syntax.Position
+ }
+ 
+ // The type of a bytes literal value, to distinguish from text string.
+@@ -352,6 +366,17 @@ type pclinecol struct {
+ 	line, col int32
+ }
+ 
++// StatementAt reports an exact statement-entry marker, not a surrounding
++// position inferred from the ordinary error-location table.
++func (fn *Funcode) StatementAt(pc uint32) (syntax.Position, bool) {
++	statements := fn.Prog.StatementCoverage[fn].Statements
++	i := sort.Search(len(statements), func(i int) bool { return statements[i].PC >= pc })
++	if i < len(statements) && statements[i].PC == pc {
++		return statements[i].Pos, true
++	}
++	return syntax.Position{}, false
++}
++
+ // A Binding is the name and position of a binding identifier.
+ type Binding struct {
+ 	Name string
+@@ -371,10 +396,11 @@ type pcomp struct {
+ type fcomp struct {
+ 	fn *Funcode // what we're building
+ 
+-	pcomp *pcomp
+-	pos   syntax.Position // current position of generated code
+-	loops []loop
+-	block *block
++	pcomp              *pcomp
++	pos                syntax.Position // current position of generated code
++	loops              []loop
++	block              *block
++	statementPositions []syntax.Position // marker ID -> source position
+ }
+ 
+ type loop struct {
+@@ -496,6 +522,11 @@ func Expr(opts *syntax.FileOptions, expr syntax.Expr, name string, locals []*res
+ // File compiles the statements of a file into a program.
+ // The options must be consistent with those used when parsing stmts.
+ func File(opts *syntax.FileOptions, stmts []syntax.Stmt, pos syntax.Position, name string, locals, globals []*resolve.Binding) *Program {
++	return FileWithStatementCoverage(opts, stmts, pos, name, locals, globals, false)
++}
++
++// FileWithStatementCoverage optionally inserts statement-entry markers.
++func FileWithStatementCoverage(opts *syntax.FileOptions, stmts []syntax.Stmt, pos syntax.Position, name string, locals, globals []*resolve.Binding, enabled bool) *Program {
+ 	pcomp := &pcomp{
+ 		prog: &Program{
+ 			Globals:   bindings(globals),
+@@ -505,6 +536,9 @@ func File(opts *syntax.FileOptions, stmts []syntax.Stmt, pos syntax.Position, na
+ 		constants: make(map[any]uint32),
+ 		functions: make(map[*Funcode]uint32),
+ 	}
++	if enabled {
++		pcomp.prog.StatementCoverage = make(map[*Funcode]Coverage)
++	}
+ 	pcomp.prog.Toplevel = pcomp.function(name, pos, stmts, locals, nil)
+ 
+ 	return pcomp.prog
+@@ -748,6 +782,17 @@ func (fcomp *fcomp) generate(blocks []*block, codelen uint32) {
+ 		}
+ 		pc := b.addr
+ 		for _, insn := range b.insns {
++			if fcomp.pcomp.prog.StatementCoverage != nil && (insn.op == MAKEFUNC || (insn.op == NOP && insn.arg != 0)) {
++				coverage := fcomp.pcomp.prog.StatementCoverage
++				entry := coverage[fcomp.fn]
++				switch {
++				case insn.op == NOP && insn.arg != 0:
++					entry.Statements = append(entry.Statements, Statement{PC: pc, Pos: fcomp.statementPositions[insn.arg-1]})
++				case insn.op == MAKEFUNC:
++					entry.Functions = append(entry.Functions, insn.arg)
++				}
++				coverage[fcomp.fn] = entry
++			}
+ 			if insn.line != 0 {
+ 				// Instruction has a source position.  Delta-encode it.
+ 				// See Funcode.Position for the encoding.
+@@ -1048,6 +1093,20 @@ func (fcomp *fcomp) stmts(stmts []syntax.Stmt) {
+ }
+ 
+ func (fcomp *fcomp) stmt(stmt syntax.Stmt) {
++	if fcomp.pcomp.prog.StatementCoverage != nil {
++		// Literal expression statements are deliberately omitted by the normal
++		// compiler and do not represent executable work, including docstrings.
++		literal := false
++		if expr, ok := stmt.(*syntax.ExprStmt); ok {
++			_, literal = expr.X.(*syntax.Literal)
++		}
++		pos := syntax.Start(stmt)
++		if !literal && pos.Line > 0 {
++			fcomp.statementPositions = append(fcomp.statementPositions, pos)
++			// The argument is a compile-time marker ID, not a bytecode operand.
++			fcomp.block.insns = append(fcomp.block.insns, insn{op: NOP, arg: uint32(len(fcomp.statementPositions))})
++		}
++	}
+ 	switch stmt := stmt.(type) {
+ 	case *syntax.ExprStmt:
+ 		if _, ok := stmt.X.(*syntax.Literal); ok {
+diff --git a/starlark/coverage_metadata_test.go b/starlark/coverage_metadata_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..67939f63784f70f7a76ad5f9d7bb242f4f42d220
+--- /dev/null
++++ b/starlark/coverage_metadata_test.go
+@@ -0,0 +1,183 @@
++package starlark_test
++
++import (
++	"bytes"
++	"errors"
++	"fmt"
++	"strings"
++	"testing"
++
++	"go.starlark.net/starlark"
++	"go.starlark.net/syntax"
++)
++
++func TestStatementCoverageCompiledAndExecuted(t *testing.T) {
++	src := "def outer(flag):\n    def never_called():\n        hidden = 3\n        return hidden\n    if flag:\n        hit = 1\n    else:\n        miss = 2\n    return 0\nouter(True)\n"
++	_, prog, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: true}, "test.star", src, starlark.StringDict{}.Has)
++	if err != nil {
++		t.Fatal(err)
++	}
++	possible := map[int32]bool{}
++	for _, pos := range prog.StatementPositions() {
++		possible[pos.Line] = true
++	}
++	for _, line := range []int32{2, 3, 4, 5, 6, 8, 9, 10} {
++		if !possible[line] {
++			t.Errorf("missing compiled statement line %d: %v", line, possible)
++		}
++	}
++	hits := map[int32]int{}
++	thread := &starlark.Thread{Name: "coverage", OnExec: func(fn *starlark.Function, pc uint32) {
++		if pos, ok := fn.StatementAt(pc); ok {
++			hits[pos.Line]++
++		}
++	}}
++	if _, err := prog.Init(thread, nil); err != nil {
++		t.Fatal(err)
++	}
++	for _, line := range []int32{2, 5, 6, 9, 10} {
++		if hits[line] == 0 {
++			t.Errorf("line %d not hit: %v", line, hits)
++		}
++	}
++	for _, line := range []int32{3, 4, 8} {
++		if hits[line] != 0 {
++			t.Errorf("line %d unexpectedly hit: %v", line, hits)
++		}
++	}
++}
++
++func TestStatementCoverageIncludesLargeFunctionsAndIsOptIn(t *testing.T) {
++	var src strings.Builder
++	src.WriteString("def f():\n")
++	for i := range 5000 {
++		fmt.Fprintf(&src, "    x = %d\n", i)
++	}
++	src.WriteString("    return x\nf()\n")
++	_, instrumented, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: true}, "large.star", src.String(), starlark.StringDict{}.Has)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if got := len(instrumented.StatementPositions()); got < 5002 {
++		t.Fatalf("only %d compiled positions", got)
++	}
++	var lastPC uint32
++	thread := &starlark.Thread{OnExec: func(_ *starlark.Function, pc uint32) {
++		lastPC = max(lastPC, pc)
++	}}
++	if _, err := instrumented.Init(thread, nil); err != nil {
++		t.Fatal(err)
++	}
++	if lastPC <= 8192 {
++		t.Fatalf("fixture too small: last pc is %d", lastPC)
++	}
++	_, normal, err := starlark.SourceProgramOptions(&syntax.FileOptions{}, "large.star", src.String(), starlark.StringDict{}.Has)
++	if err != nil || len(normal.StatementPositions()) != 0 {
++		t.Fatalf("default compilation instrumented: %v", err)
++	}
++	var encoded bytes.Buffer
++	if err := normal.Write(&encoded); err != nil {
++		t.Fatal(err)
++	}
++	_, zeroOptions, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{}, "large.star", src.String(), starlark.StringDict{}.Has)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var zeroEncoded bytes.Buffer
++	if err := zeroOptions.Write(&zeroEncoded); err != nil {
++		t.Fatal(err)
++	}
++	if !bytes.Equal(encoded.Bytes(), zeroEncoded.Bytes()) {
++		t.Fatal("zero compile options changed default bytecode encoding")
++	}
++	if _, err := starlark.CompiledProgram(&encoded); err != nil {
++		t.Fatal(err)
++	}
++	if err := instrumented.Write(&bytes.Buffer{}); !errors.Is(err, starlark.ErrInstrumentedProgramSerialization) {
++		t.Fatalf("coverage metadata lost on write: %v", err)
++	}
++}
++
++func TestStatementCoveragePreservesResultsAndReturnsCopies(t *testing.T) {
++	src := "def f(n):\n    x = 0\n    for i in range(n):\n        x += i\n    return x\nresult = f(5)\n"
++	var result string
++	for _, enabled := range []bool{false, true} {
++		_, program, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: enabled}, "test.star", src, starlark.StringDict{}.Has)
++		if err != nil {
++			t.Fatal(err)
++		}
++		globals, err := program.Init(&starlark.Thread{}, nil)
++		if err != nil {
++			t.Fatal(err)
++		}
++		got := globals["result"].String()
++		if !enabled {
++			result = got
++		} else if got != result {
++			t.Fatalf("instrumentation changed result: %s vs %s", got, result)
++		}
++		positions := program.StatementPositions()
++		if enabled {
++			if len(positions) == 0 {
++				t.Fatal("missing instrumented statements")
++			}
++			positions[0].Line = -1
++			if program.StatementPositions()[0].Line == -1 {
++				t.Fatal("caller mutated program metadata")
++			}
++		}
++	}
++}
++
++func TestStatementCoverageStepAccounting(t *testing.T) {
++	src := "def f():\n    n = 0\n    for i in range(8):\n        if i == 3:\n            continue\n        n += i\n    return n\nresult = f()\n"
++	for _, limit := range []uint64{5, 100000} {
++		var baselineSteps uint64
++		var baselineError, baselineResult string
++		for _, enabled := range []bool{false, true} {
++			_, program, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: enabled}, "steps.star", src, starlark.StringDict{}.Has)
++			if err != nil {
++				t.Fatal(err)
++			}
++			thread := &starlark.Thread{}
++			thread.SetMaxExecutionSteps(limit)
++			globals, runErr := program.Init(thread, nil)
++			result := ""
++			if value, ok := globals["result"]; ok {
++				result = value.String()
++			}
++			message := fmt.Sprint(runErr)
++			if !enabled {
++				baselineSteps, baselineError, baselineResult = thread.ExecutionSteps(), message, result
++				continue
++			}
++			if thread.ExecutionSteps() != baselineSteps || message != baselineError || result != baselineResult {
++				t.Errorf("limit=%d: instrumented steps=%d err=%s result=%q; baseline steps=%d err=%s result=%q", limit, thread.ExecutionSteps(), message, result, baselineSteps, baselineError, baselineResult)
++			}
++		}
++		if limit == 5 && !strings.Contains(baselineError, "too many steps") {
++			t.Fatalf("low limit did not cancel: %s", baselineError)
++		}
++		if limit == 100000 && baselineResult != "25" {
++			t.Fatalf("unexpected result %q (%s)", baselineResult, baselineError)
++		}
++	}
++}
++
++func TestStatementCoverageExcludesUnreachableNestedDef(t *testing.T) {
++	src := "def outer():\n    def reachable():\n        uncalled = 2\n    return\n    def dead():\n        unreachable = 1\nouter()\n"
++	_, program, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, starlark.CompileOptions{StatementCoverage: true}, "dead.star", src, starlark.StringDict{}.Has)
++	if err != nil {
++		t.Fatal(err)
++	}
++	lines := map[int32]bool{}
++	for _, pos := range program.StatementPositions() {
++		lines[pos.Line] = true
++	}
++	if lines[5] || lines[6] {
++		t.Fatalf("unreachable nested function included: %v", lines)
++	}
++	if !lines[2] || !lines[3] {
++		t.Fatalf("uncalled reachable function missing: %v", lines)
++	}
++}
+diff --git a/starlark/eval.go b/starlark/eval.go
+index 2fb4e908ffae2ac22d45d826086b43119e788e6f..e9bd01214fa8ae6cef7d4a6a1a2a70ccdd103021 100644
+--- a/starlark/eval.go
++++ b/starlark/eval.go
+@@ -6,6 +6,7 @@
+ package starlark
+ 
+ import (
++	"errors"
+ 	"fmt"
+ 	"io"
+ 	"log"
+@@ -335,6 +336,52 @@ type Program struct {
+ 	compiled *compile.Program
+ }
+ 
++// CompileOptions controls optional compiler instrumentation. Its zero value
++// preserves ordinary compilation and execution behavior.
++type CompileOptions struct {
++	// StatementCoverage inserts statement-entry instructions. These NOPs do
++	// not directly charge steps. A marker makes its basic block nonempty,
++	// which can change jump threading and placement of backedge step checks;
++	// identical step counts for every program are therefore not guaranteed.
++	StatementCoverage bool
++}
++
++// ErrInstrumentedProgramSerialization prevents silently losing in-memory
++// statement metadata when writing the existing compiled-program format.
++var ErrInstrumentedProgramSerialization = errors.New("cannot serialize a statement-instrumented program")
++
++// StatementPositions returns compiler-emitted executable statement locations,
++// including locations in nested functions that have not been called. A fresh
++// slice is returned; several statements may share a source line. Literal-only
++// expression statements, synthetic lambda returns, and instructions removed
++// as unreachable are excluded. Each marker counts statement entry, not every
++// reevaluation of a loop condition.
++func (prog *Program) StatementPositions() []syntax.Position {
++	if prog.compiled.StatementCoverage == nil {
++		return nil
++	}
++	var result []syntax.Position
++	seen := make(map[*compile.Funcode]bool)
++	var visit func(*compile.Funcode)
++	visit = func(fn *compile.Funcode) {
++		if seen[fn] {
++			return
++		}
++		seen[fn] = true
++		metadata := prog.compiled.StatementCoverage[fn]
++		for _, stmt := range metadata.Statements {
++			result = append(result, stmt.Pos)
++		}
++		for _, index := range metadata.Functions {
++			if uint64(index) < uint64(len(prog.compiled.Functions)) {
++				visit(prog.compiled.Functions[index])
++			}
++		}
++	}
++	visit(prog.compiled.Toplevel)
++	return result
++}
++
+ // CompilerVersion is the version number of the protocol for compiled
+ // files. Applications must not run programs compiled by one version
+ // with an interpreter at another version, and should thus incorporate
+@@ -359,6 +406,9 @@ func (prog *Program) Load(i int) (string, syntax.Position) {
+ 
+ // WriteTo writes the compiled module to the specified output stream.
+ func (prog *Program) Write(out io.Writer) error {
++	if prog.compiled.StatementCoverage != nil {
++		return ErrInstrumentedProgramSerialization
++	}
+ 	data := prog.compiled.Encode()
+ 	_, err := out.Write(data)
+ 	return err
+@@ -419,11 +469,17 @@ func SourceProgram(filename string, src any, isPredeclared func(string) bool) (*
+ // Its typical value is predeclared.Has,
+ // where predeclared is a StringDict of pre-declared values.
+ func SourceProgramOptions(opts *syntax.FileOptions, filename string, src any, isPredeclared func(string) bool) (*syntax.File, *Program, error) {
++	return SourceProgramWithCompileOptions(opts, CompileOptions{}, filename, src, isPredeclared)
++}
++
++// SourceProgramWithCompileOptions parses, resolves, and compiles with optional
++// instrumentation while retaining the supplied language options.
++func SourceProgramWithCompileOptions(opts *syntax.FileOptions, compileOpts CompileOptions, filename string, src any, isPredeclared func(string) bool) (*syntax.File, *Program, error) {
+ 	f, err := opts.Parse(filename, src, 0)
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+-	prog, err := FileProgram(f, isPredeclared)
++	prog, err := FileProgramWithCompileOptions(f, isPredeclared, compileOpts)
+ 	return f, prog, err
+ }
+ 
+@@ -439,6 +495,12 @@ func SourceProgramOptions(opts *syntax.FileOptions, filename string, src any, is
+ // Its typical value is predeclared.Has,
+ // where predeclared is a StringDict of pre-declared values.
+ func FileProgram(f *syntax.File, isPredeclared func(string) bool) (*Program, error) {
++	return FileProgramWithCompileOptions(f, isPredeclared, CompileOptions{})
++}
++
++// FileProgramWithCompileOptions resolves and compiles with optional
++// instrumentation. Like FileProgram, it mutates the syntax tree.
++func FileProgramWithCompileOptions(f *syntax.File, isPredeclared func(string) bool, compileOpts CompileOptions) (*Program, error) {
+ 	if err := resolve.File(f, isPredeclared, Universe.Has); err != nil {
+ 		return nil, err
+ 	}
+@@ -451,7 +513,7 @@ func FileProgram(f *syntax.File, isPredeclared func(string) bool) (*Program, err
+ 	}
+ 
+ 	module := f.Module.(*resolve.Module)
+-	compiled := compile.File(f.Options, f.Stmts, pos, "<toplevel>", module.Locals, module.Globals)
++	compiled := compile.FileWithStatementCoverage(f.Options, f.Stmts, pos, "<toplevel>", module.Locals, module.Globals, compileOpts.StatementCoverage)
+ 
+ 	return &Program{compiled}, nil
+ }
+diff --git a/starlark/value.go b/starlark/value.go
+index de90a81b47d60bba58b553ef15e3f473ac959fe8..9305a7957024304102d3537144b2faaa9f80fae5 100644
+--- a/starlark/value.go
++++ b/starlark/value.go
+@@ -779,8 +779,14 @@ func (fn *Function) Position() syntax.Position { return fn.funcode.Pos }
+ // TODO(upstream): trim verbose comments to match codebase style before proposing.
+ func (fn *Function) PositionAt(pc uint32) syntax.Position { return fn.funcode.Position(pc) }
+ 
+-func (fn *Function) NumParams() int { return fn.funcode.NumParams }
+-func (fn *Function) NumKwonlyParams() int      { return fn.funcode.NumKwonlyParams }
++// StatementAt reports an opt-in statement-entry marker at exactly pc.
++// It returns false for normal code and for PCs that are not markers.
++func (fn *Function) StatementAt(pc uint32) (syntax.Position, bool) {
++	return fn.funcode.StatementAt(pc)
++}
++
++func (fn *Function) NumParams() int       { return fn.funcode.NumParams }
++func (fn *Function) NumKwonlyParams() int { return fn.funcode.NumKwonlyParams }
+ 
+ // Param returns the name and position of the ith parameter,
+ // where 0 <= i < NumParams().

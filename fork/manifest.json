@@ -295,6 +295,21 @@
         "go run ./fork -revision HEAD"
       ],
       "upstream_disposition": "fork development measurement and regression coverage"
+    },
+    {
+      "id": "statement-coverage",
+      "file": "022-statement-coverage.patch",
+      "sha256": "bc04f3437892b3945c989691d8e3e49bf92033dcc7c0c34fbb9d34f1de6f3c67",
+      "reason": "Expose opt-in statement-entry markers so coverage tools can count exact statements; ordinary compilation and serialization stay unchanged.",
+      "dependencies": [
+        "execution-hook",
+        "sequence-growth-budget"
+      ],
+      "tests": [
+        "go test ./starlark",
+        "go run ./fork -revision HEAD"
+      ],
+      "upstream_disposition": "stopgap, not for upstream: replace it and the per-instruction execution hook with a statement opcode"
     }
   ]
 }

@@ -6,6 +6,7 @@
 package starlark
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -335,6 +336,52 @@ type Program struct {
 	compiled *compile.Program
 }
 
+// CompileOptions controls optional compiler instrumentation. Its zero value
+// preserves ordinary compilation and execution behavior.
+type CompileOptions struct {
+	// StatementCoverage inserts statement-entry instructions. These NOPs do
+	// not directly charge steps. A marker makes its basic block nonempty,
+	// which can change jump threading and placement of backedge step checks;
+	// identical step counts for every program are therefore not guaranteed.
+	StatementCoverage bool
+}
+
+// ErrInstrumentedProgramSerialization prevents silently losing in-memory
+// statement metadata when writing the existing compiled-program format.
+var ErrInstrumentedProgramSerialization = errors.New("cannot serialize a statement-instrumented program")
+
+// StatementPositions returns compiler-emitted executable statement locations,
+// including locations in nested functions that have not been called. A fresh
+// slice is returned; several statements may share a source line. Literal-only
+// expression statements, synthetic lambda returns, and instructions removed
+// as unreachable are excluded. Each marker counts statement entry, not every
+// reevaluation of a loop condition.
+func (prog *Program) StatementPositions() []syntax.Position {
+	if prog.compiled.StatementCoverage == nil {
+		return nil
+	}
+	var result []syntax.Position
+	seen := make(map[*compile.Funcode]bool)
+	var visit func(*compile.Funcode)
+	visit = func(fn *compile.Funcode) {
+		if seen[fn] {
+			return
+		}
+		seen[fn] = true
+		metadata := prog.compiled.StatementCoverage[fn]
+		for _, stmt := range metadata.Statements {
+			result = append(result, stmt.Pos)
+		}
+		for _, index := range metadata.Functions {
+			if uint64(index) < uint64(len(prog.compiled.Functions)) {
+				visit(prog.compiled.Functions[index])
+			}
+		}
+	}
+	visit(prog.compiled.Toplevel)
+	return result
+}
+
 // CompilerVersion is the version number of the protocol for compiled
 // files. Applications must not run programs compiled by one version
 // with an interpreter at another version, and should thus incorporate
@@ -359,6 +406,9 @@ func (prog *Program) Load(i int) (string, syntax.Position) {
 
 // WriteTo writes the compiled module to the specified output stream.
 func (prog *Program) Write(out io.Writer) error {
+	if prog.compiled.StatementCoverage != nil {
+		return ErrInstrumentedProgramSerialization
+	}
 	data := prog.compiled.Encode()
 	_, err := out.Write(data)
 	return err
@@ -419,11 +469,17 @@ func SourceProgram(filename string, src any, isPredeclared func(string) bool) (*
 // Its typical value is predeclared.Has,
 // where predeclared is a StringDict of pre-declared values.
 func SourceProgramOptions(opts *syntax.FileOptions, filename string, src any, isPredeclared func(string) bool) (*syntax.File, *Program, error) {
+	return SourceProgramWithCompileOptions(opts, CompileOptions{}, filename, src, isPredeclared)
+}
+
+// SourceProgramWithCompileOptions parses, resolves, and compiles with optional
+// instrumentation while retaining the supplied language options.
+func SourceProgramWithCompileOptions(opts *syntax.FileOptions, compileOpts CompileOptions, filename string, src any, isPredeclared func(string) bool) (*syntax.File, *Program, error) {
 	f, err := opts.Parse(filename, src, 0)
 	if err != nil {
 		return nil, nil, err
 	}
-	prog, err := FileProgram(f, isPredeclared)
+	prog, err := FileProgramWithCompileOptions(f, isPredeclared, compileOpts)
 	return f, prog, err
 }
 
@@ -439,6 +495,12 @@ func SourceProgramOptions(opts *syntax.FileOptions, filename string, src any, is
 // Its typical value is predeclared.Has,
 // where predeclared is a StringDict of pre-declared values.
 func FileProgram(f *syntax.File, isPredeclared func(string) bool) (*Program, error) {
+	return FileProgramWithCompileOptions(f, isPredeclared, CompileOptions{})
+}
+
+// FileProgramWithCompileOptions resolves and compiles with optional
+// instrumentation. Like FileProgram, it mutates the syntax tree.
+func FileProgramWithCompileOptions(f *syntax.File, isPredeclared func(string) bool, compileOpts CompileOptions) (*Program, error) {
 	if err := resolve.File(f, isPredeclared, Universe.Has); err != nil {
 		return nil, err
 	}
@@ -451,7 +513,7 @@ func FileProgram(f *syntax.File, isPredeclared func(string) bool) (*Program, err
 	}
 
 	module := f.Module.(*resolve.Module)
-	compiled := compile.File(f.Options, f.Stmts, pos, "<toplevel>", module.Locals, module.Globals)
+	compiled := compile.FileWithStatementCoverage(f.Options, f.Stmts, pos, "<toplevel>", module.Locals, module.Globals, compileOpts.StatementCoverage)
 
 	return &Program{compiled}, nil
 }
