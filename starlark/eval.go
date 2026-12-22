@@ -440,13 +440,8 @@ func ExecFile(thread *Thread, filename string, src any, predeclared StringDict) 
 // If ExecFileOptions fails during evaluation, it returns an *EvalError
 // containing a backtrace.
 func ExecFileOptions(opts *syntax.FileOptions, thread *Thread, filename string, src any, predeclared StringDict) (StringDict, error) {
-	return ExecFileWithCompileOptions(opts, CompileOptions{}, thread, filename, src, predeclared)
-}
-
-// ExecFileWithCompileOptions is ExecFileOptions with optional instrumentation.
-func ExecFileWithCompileOptions(opts *syntax.FileOptions, compileOpts CompileOptions, thread *Thread, filename string, src any, predeclared StringDict) (StringDict, error) {
 	// Parse, resolve, and compile a Starlark source file.
-	_, mod, err := SourceProgramWithCompileOptions(opts, compileOpts, filename, src, predeclared.Has)
+	_, mod, err := SourceProgramOptions(opts, filename, src, predeclared.Has)
 	if err != nil {
 		return nil, err
 	}

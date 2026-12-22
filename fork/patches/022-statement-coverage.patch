@@ -141,10 +141,10 @@ index 31f3f12452f2c9f52e7131894ce602544d1e1a9e..a7436e592cfae516e2372bc30986f99c
  		if _, ok := stmt.X.(*syntax.Literal); ok {
 diff --git a/starlark/coverage_metadata_test.go b/starlark/coverage_metadata_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..8a9a54e48f87b95a6798f45c40d07f2dfec0668b
+index 0000000000000000000000000000000000000000..67939f63784f70f7a76ad5f9d7bb242f4f42d220
 --- /dev/null
 +++ b/starlark/coverage_metadata_test.go
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,183 @@
 +package starlark_test
 +
 +import (
@@ -208,17 +208,15 @@ index 0000000000000000000000000000000000000000..8a9a54e48f87b95a6798f45c40d07f2d
 +	if got := len(instrumented.StatementPositions()); got < 5002 {
 +		t.Fatalf("only %d compiled positions", got)
 +	}
-+	var longest int
-+	thread := &starlark.Thread{OnExec: func(fn *starlark.Function, _ uint32) {
-+		if fn.CodeLen() > longest {
-+			longest = fn.CodeLen()
-+		}
++	var lastPC uint32
++	thread := &starlark.Thread{OnExec: func(_ *starlark.Function, pc uint32) {
++		lastPC = max(lastPC, pc)
 +	}}
 +	if _, err := instrumented.Init(thread, nil); err != nil {
 +		t.Fatal(err)
 +	}
-+	if longest <= 8192 {
-+		t.Fatalf("fixture too small: %d bytes", longest)
++	if lastPC <= 8192 {
++		t.Fatalf("fixture too small: last pc is %d", lastPC)
 +	}
 +	_, normal, err := starlark.SourceProgramOptions(&syntax.FileOptions{}, "large.star", src.String(), starlark.StringDict{}.Has)
 +	if err != nil || len(normal.StatementPositions()) != 0 {
@@ -331,7 +329,7 @@ index 0000000000000000000000000000000000000000..8a9a54e48f87b95a6798f45c40d07f2d
 +	}
 +}
 diff --git a/starlark/eval.go b/starlark/eval.go
-index 2fb4e908ffae2ac22d45d826086b43119e788e6f..8f52c212235636676ffcf83c65d7ed66d227e99f 100644
+index 2fb4e908ffae2ac22d45d826086b43119e788e6f..e9bd01214fa8ae6cef7d4a6a1a2a70ccdd103021 100644
 --- a/starlark/eval.go
 +++ b/starlark/eval.go
 @@ -6,6 +6,7 @@
@@ -405,22 +403,7 @@ index 2fb4e908ffae2ac22d45d826086b43119e788e6f..8f52c212235636676ffcf83c65d7ed66
  	data := prog.compiled.Encode()
  	_, err := out.Write(data)
  	return err
-@@ -390,8 +440,13 @@ func ExecFile(thread *Thread, filename string, src any, predeclared StringDict)
- // If ExecFileOptions fails during evaluation, it returns an *EvalError
- // containing a backtrace.
- func ExecFileOptions(opts *syntax.FileOptions, thread *Thread, filename string, src any, predeclared StringDict) (StringDict, error) {
-+	return ExecFileWithCompileOptions(opts, CompileOptions{}, thread, filename, src, predeclared)
-+}
-+
-+// ExecFileWithCompileOptions is ExecFileOptions with optional instrumentation.
-+func ExecFileWithCompileOptions(opts *syntax.FileOptions, compileOpts CompileOptions, thread *Thread, filename string, src any, predeclared StringDict) (StringDict, error) {
- 	// Parse, resolve, and compile a Starlark source file.
--	_, mod, err := SourceProgramOptions(opts, filename, src, predeclared.Has)
-+	_, mod, err := SourceProgramWithCompileOptions(opts, compileOpts, filename, src, predeclared.Has)
- 	if err != nil {
- 		return nil, err
- 	}
-@@ -419,11 +474,17 @@ func SourceProgram(filename string, src any, isPredeclared func(string) bool) (*
+@@ -419,11 +469,17 @@ func SourceProgram(filename string, src any, isPredeclared func(string) bool) (*
  // Its typical value is predeclared.Has,
  // where predeclared is a StringDict of pre-declared values.
  func SourceProgramOptions(opts *syntax.FileOptions, filename string, src any, isPredeclared func(string) bool) (*syntax.File, *Program, error) {
@@ -439,7 +422,7 @@ index 2fb4e908ffae2ac22d45d826086b43119e788e6f..8f52c212235636676ffcf83c65d7ed66
  	return f, prog, err
  }
  
-@@ -439,6 +500,12 @@ func SourceProgramOptions(opts *syntax.FileOptions, filename string, src any, is
+@@ -439,6 +495,12 @@ func SourceProgramOptions(opts *syntax.FileOptions, filename string, src any, is
  // Its typical value is predeclared.Has,
  // where predeclared is a StringDict of pre-declared values.
  func FileProgram(f *syntax.File, isPredeclared func(string) bool) (*Program, error) {
@@ -452,7 +435,7 @@ index 2fb4e908ffae2ac22d45d826086b43119e788e6f..8f52c212235636676ffcf83c65d7ed66
  	if err := resolve.File(f, isPredeclared, Universe.Has); err != nil {
  		return nil, err
  	}
-@@ -451,7 +518,7 @@ func FileProgram(f *syntax.File, isPredeclared func(string) bool) (*Program, err
+@@ -451,7 +513,7 @@ func FileProgram(f *syntax.File, isPredeclared func(string) bool) (*Program, err
  	}
  
  	module := f.Module.(*resolve.Module)
@@ -462,19 +445,15 @@ index 2fb4e908ffae2ac22d45d826086b43119e788e6f..8f52c212235636676ffcf83c65d7ed66
  	return &Program{compiled}, nil
  }
 diff --git a/starlark/value.go b/starlark/value.go
-index de90a81b47d60bba58b553ef15e3f473ac959fe8..ba5204e01496b773d01122eee161e62cd3fa4c3f 100644
+index de90a81b47d60bba58b553ef15e3f473ac959fe8..9305a7957024304102d3537144b2faaa9f80fae5 100644
 --- a/starlark/value.go
 +++ b/starlark/value.go
-@@ -779,8 +779,18 @@ func (fn *Function) Position() syntax.Position { return fn.funcode.Pos }
+@@ -779,8 +779,14 @@ func (fn *Function) Position() syntax.Position { return fn.funcode.Pos }
  // TODO(upstream): trim verbose comments to match codebase style before proposing.
  func (fn *Function) PositionAt(pc uint32) syntax.Position { return fn.funcode.Position(pc) }
  
 -func (fn *Function) NumParams() int { return fn.funcode.NumParams }
 -func (fn *Function) NumKwonlyParams() int      { return fn.funcode.NumKwonlyParams }
-+// CodeLen returns the exact byte length of the compiled instruction stream.
-+// A program counter at or beyond this bound is not an instruction.
-+func (fn *Function) CodeLen() int { return len(fn.funcode.Code) }
-+
 +// StatementAt reports an opt-in statement-entry marker at exactly pc.
 +// It returns false for normal code and for PCs that are not markers.
 +func (fn *Function) StatementAt(pc uint32) (syntax.Position, bool) {

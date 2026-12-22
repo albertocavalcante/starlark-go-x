@@ -61,17 +61,15 @@ func TestStatementCoverageIncludesLargeFunctionsAndIsOptIn(t *testing.T) {
 	if got := len(instrumented.StatementPositions()); got < 5002 {
 		t.Fatalf("only %d compiled positions", got)
 	}
-	var longest int
-	thread := &starlark.Thread{OnExec: func(fn *starlark.Function, _ uint32) {
-		if fn.CodeLen() > longest {
-			longest = fn.CodeLen()
-		}
+	var lastPC uint32
+	thread := &starlark.Thread{OnExec: func(_ *starlark.Function, pc uint32) {
+		lastPC = max(lastPC, pc)
 	}}
 	if _, err := instrumented.Init(thread, nil); err != nil {
 		t.Fatal(err)
 	}
-	if longest <= 8192 {
-		t.Fatalf("fixture too small: %d bytes", longest)
+	if lastPC <= 8192 {
+		t.Fatalf("fixture too small: last pc is %d", lastPC)
 	}
 	_, normal, err := starlark.SourceProgramOptions(&syntax.FileOptions{}, "large.star", src.String(), starlark.StringDict{}.Has)
 	if err != nil || len(normal.StatementPositions()) != 0 {

@@ -299,8 +299,8 @@
     {
       "id": "statement-coverage",
       "file": "022-statement-coverage.patch",
-      "sha256": "473c970cfb86a3453f3d30f1eed4ad4f1cc81a2f802ba8bf86c501e7b8c7210c",
-      "reason": "Expose opt-in statement-entry markers and compiled function bounds so coverage tools can count exact statements; ordinary compilation and serialization stay unchanged.",
+      "sha256": "bc04f3437892b3945c989691d8e3e49bf92033dcc7c0c34fbb9d34f1de6f3c67",
+      "reason": "Expose opt-in statement-entry markers so coverage tools can count exact statements; ordinary compilation and serialization stay unchanged.",
       "dependencies": [
         "execution-hook",
         "sequence-growth-budget"
@@ -309,7 +309,7 @@
         "go test ./starlark",
         "go run ./fork -revision HEAD"
       ],
-      "upstream_disposition": "independent fork instrumentation API"
+      "upstream_disposition": "stopgap, not for upstream: replace it and the per-instruction execution hook with a statement opcode"
     }
   ]
 }
