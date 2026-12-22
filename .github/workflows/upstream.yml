@@ -3,14 +3,19 @@ on:
   schedule:
     - cron: '23 8 * * 1'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Label of the Linux runner for this run, for example air-rebaze. Empty uses GitHub's.
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 jobs:
   compare:
-    runs-on: ${{ vars.CI_LINUX_RUNNER || 'air-ci' }}
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
     permissions:
       contents: read
     timeout-minutes: 5

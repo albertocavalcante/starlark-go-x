@@ -150,6 +150,21 @@ corrective or revert PR restoring source, patches and manifest together. Never
 force-reset trunk or move archive tags. Keep source inputs and review evidence
 durably; expiring Actions artifacts are not the recovery mechanism.
 
+## Choose a runner
+
+Linux jobs run on GitHub's `ubuntu-24.04` machines. To use a self-hosted machine for
+one run, start the workflow by hand and pass the label:
+
+```sh
+gh workflow run tests.yml --ref BRANCH -f runner=air-rebaze
+```
+
+The same input works for `recovery.yml` and `upstream.yml`. The macOS and Windows jobs
+ignore it. A job waits until a runner with that label is free; GitHub fails it after 24
+hours. Pushes, pull requests and schedules have no input, so they use GitHub's machines.
+A pull request can still edit `runs-on`: read workflow changes from outside contributors
+before you approve their run while self-hosted runners serve this repository.
+
 ## Automation boundary
 
 The import process is manual. The **Upstream drift** workflow runs weekly and on
