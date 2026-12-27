@@ -325,6 +325,20 @@
         "go run ./fork -revision HEAD"
       ],
       "upstream_disposition": "independent fork API/maintenance"
+    },
+    {
+      "id": "debugframe-local-cell",
+      "file": "024-debugframe-local-cell.patch",
+      "sha256": "d5a23c45fa77b2d6ed60213a06572953e3402002e53a70cfa6af0e19a838c456",
+      "reason": "Unwrap internal closure *cell values in DebugFrame.Local to match Function.FreeVar and prevent unreachable panics on Truth/Hash.",
+      "dependencies": [
+
+      ],
+      "tests": [
+        "go test -race ./starlark -run TestDebugFrame",
+        "go run ./fork -revision HEAD"
+      ],
+      "upstream_disposition": "upstream bugfix candidate for google/starlark-go"
     }
   ]
 }
