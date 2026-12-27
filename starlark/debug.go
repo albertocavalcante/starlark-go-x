@@ -28,7 +28,11 @@ func (fr *frame) NumLocals() int { return len(fr.locals) }
 //
 // This function is provided only for debugging tools.
 func (fr *frame) Local(i int) (Binding, Value) {
-	return Binding(fr.callable.(*Function).funcode.Locals[i]), fr.locals[i]
+	v := fr.locals[i]
+	if c, ok := v.(*cell); ok {
+		v = c.v
+	}
+	return Binding(fr.callable.(*Function).funcode.Locals[i]), v
 }
 
 // DebugFrame is the debugger API for a frame of the interpreter's call stack.
