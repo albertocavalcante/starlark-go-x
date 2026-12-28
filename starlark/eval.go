@@ -87,8 +87,8 @@ type Thread struct {
 	// OnIteration is called after each for-loop iteration decision, if non-nil.
 	// This hook enables loop coverage collection. It fires for ITERJMP instructions
 	// which control for-loop iteration. The continued parameter indicates whether
-	// the loop continues (true) or exits (false). Use fn.PositionAt(pc) for position.
-	// TODO(upstream): trim verbose comments to match codebase style before proposing.
+	// the loop advances (true) or is exhausted (false). With CompileOptions.LoopSites,
+	// fn.LoopSiteAt(pc) identifies the exact for token.
 	OnIteration func(fn *Function, pc uint32, continued bool)
 
 	// Steps a count of abstract computation steps executed
@@ -344,11 +344,15 @@ type CompileOptions struct {
 	// which can change jump threading and placement of backedge step checks;
 	// identical step counts for every program are therefore not guaranteed.
 	StatementCoverage bool
+
+	// LoopSites records exact for tokens for Function.LoopSiteAt without
+	// changing bytecode. Like StatementCoverage, it prevents Program.Write.
+	LoopSites bool
 }
 
 // ErrInstrumentedProgramSerialization prevents silently losing in-memory
-// statement metadata when writing the existing compiled-program format.
-var ErrInstrumentedProgramSerialization = errors.New("cannot serialize a statement-instrumented program")
+// instrumentation metadata when writing the existing compiled-program format.
+var ErrInstrumentedProgramSerialization = errors.New("cannot serialize an instrumented program")
 
 // StatementPositions returns compiler-emitted executable statement locations,
 // including locations in nested functions that have not been called. A fresh
@@ -406,7 +410,7 @@ func (prog *Program) Load(i int) (string, syntax.Position) {
 
 // WriteTo writes the compiled module to the specified output stream.
 func (prog *Program) Write(out io.Writer) error {
-	if prog.compiled.StatementCoverage != nil {
+	if prog.compiled.StatementCoverage != nil || prog.compiled.LoopSites != nil {
 		return ErrInstrumentedProgramSerialization
 	}
 	data := prog.compiled.Encode()
@@ -513,7 +517,8 @@ func FileProgramWithCompileOptions(f *syntax.File, isPredeclared func(string) bo
 	}
 
 	module := f.Module.(*resolve.Module)
-	compiled := compile.FileWithStatementCoverage(f.Options, f.Stmts, pos, "<toplevel>", module.Locals, module.Globals, compileOpts.StatementCoverage)
+	options := compile.Options(compileOpts)
+	compiled := compile.FileWithOptions(f.Options, f.Stmts, pos, "<toplevel>", module.Locals, module.Globals, options)
 
 	return &Program{compiled}, nil
 }

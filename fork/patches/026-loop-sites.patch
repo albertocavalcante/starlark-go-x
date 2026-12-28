@@ -1,0 +1,493 @@
+diff --git a/internal/compile/compile.go b/internal/compile/compile.go
+index a7436e592cfae516e2372bc30986f99ce7d13080..1e549bbd8fd123e15ee1f95388fcc692208065a8 100644
+--- a/internal/compile/compile.go
++++ b/internal/compile/compile.go
+@@ -1,3 +1,7 @@
++// Modifications Copyright 2026 Alberto Cavalcante. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
+ // Package compile defines the Starlark bytecode compiler.
+ // It is an internal package of the Starlark interpreter and is not directly accessible to clients.
+ //
+@@ -319,6 +323,23 @@ type Program struct {
+ 	Toplevel          *Funcode              // module initialization function
+ 	Recursion         bool                  // disable recursion check for functions in this file
+ 	StatementCoverage map[*Funcode]Coverage // nil unless instrumented; not serialized
++	LoopSites         map[loopKey]loopSite  // nil unless requested; not serialized
++}
++
++type loopKey struct {
++	fn *Funcode
++	pc uint32
++}
++
++type loopSite struct {
++	token *byte
++	pos   syntax.Position
++}
++
++// LoopSiteAt looks up an exact ITERJMP instruction.
++func (fn *Funcode) LoopSiteAt(pc uint32) (*byte, syntax.Position, bool) {
++	site, ok := fn.Prog.LoopSites[loopKey{fn, pc}]
++	return site.token, site.pos, ok
+ }
+ 
+ // Coverage contains metadata for reachable bytecode in one function.
+@@ -401,6 +422,12 @@ type fcomp struct {
+ 	loops              []loop
+ 	block              *block
+ 	statementPositions []syntax.Position // marker ID -> source position
++	loopHeads          []loopHead
++}
++
++type loopHead struct {
++	block *block
++	pos   syntax.Position
+ }
+ 
+ type loop struct {
+@@ -522,11 +549,17 @@ func Expr(opts *syntax.FileOptions, expr syntax.Expr, name string, locals []*res
+ // File compiles the statements of a file into a program.
+ // The options must be consistent with those used when parsing stmts.
+ func File(opts *syntax.FileOptions, stmts []syntax.Stmt, pos syntax.Position, name string, locals, globals []*resolve.Binding) *Program {
+-	return FileWithStatementCoverage(opts, stmts, pos, name, locals, globals, false)
++	return FileWithOptions(opts, stmts, pos, name, locals, globals, Options{})
+ }
+ 
+-// FileWithStatementCoverage optionally inserts statement-entry markers.
+-func FileWithStatementCoverage(opts *syntax.FileOptions, stmts []syntax.Stmt, pos syntax.Position, name string, locals, globals []*resolve.Binding, enabled bool) *Program {
++// Options selects optional compiler instrumentation.
++type Options struct {
++	StatementCoverage bool
++	LoopSites         bool
++}
++
++// FileWithOptions compiles a file with the requested instrumentation.
++func FileWithOptions(opts *syntax.FileOptions, stmts []syntax.Stmt, pos syntax.Position, name string, locals, globals []*resolve.Binding, options Options) *Program {
+ 	pcomp := &pcomp{
+ 		prog: &Program{
+ 			Globals:   bindings(globals),
+@@ -536,7 +569,10 @@ func FileWithStatementCoverage(opts *syntax.FileOptions, stmts []syntax.Stmt, po
+ 		constants: make(map[any]uint32),
+ 		functions: make(map[*Funcode]uint32),
+ 	}
+-	if enabled {
++	if options.LoopSites {
++		pcomp.prog.LoopSites = make(map[loopKey]loopSite)
++	}
++	if options.StatementCoverage {
+ 		pcomp.prog.StatementCoverage = make(map[*Funcode]Coverage)
+ 	}
+ 	pcomp.prog.Toplevel = pcomp.function(name, pos, stmts, locals, nil)
+@@ -694,6 +730,14 @@ func (pcomp *pcomp) function(name string, pos syntax.Position, stmts []syntax.St
+ 
+ 	fn := fcomp.fn
+ 	fn.MaxStack = maxstack
++	for _, head := range fcomp.loopHeads {
++		if head.block.index >= 0 { // reachable
++			// Distinct non-zero-sized allocations give each site a unique
++			// identity without retaining the function or its program.
++			key := loopKey{fn, head.block.addr}
++			pcomp.prog.LoopSites[key] = loopSite{new(byte), head.pos}
++		}
++	}
+ 
+ 	// Emit bytecode (and position table).
+ 	if Disassemble {
+@@ -985,6 +1029,17 @@ func (fcomp *fcomp) jump(b *block) {
+ 	fcomp.block = nil
+ }
+ 
++// iterjump gives ITERJMP its own block so its PC is the block's final address.
++func (fcomp *fcomp) iterjump(head, tail, body *block, pos syntax.Position) {
++	fcomp.jump(head)
++	fcomp.block = head
++	known := pos.IsValid() && pos.Line > 0 && pos.Col > 0
++	if fcomp.pcomp.prog.LoopSites != nil && known {
++		fcomp.loopHeads = append(fcomp.loopHeads, loopHead{head, pos})
++	}
++	fcomp.condjump(ITERJMP, tail, body)
++}
++
+ // condjump emits a conditional jump (CJMP or ITERJMP)
+ // to the specified true/false blocks.
+ // (For ITERJMP, the cases are jmp/f/ok and cjmp/t/exhausted.)
+@@ -1238,10 +1293,7 @@ func (fcomp *fcomp) stmt(stmt syntax.Stmt) {
+ 		fcomp.expr(stmt.X)
+ 		fcomp.setPos(stmt.For)
+ 		fcomp.emit(ITERPUSH)
+-		fcomp.jump(head)
+-
+-		fcomp.block = head
+-		fcomp.condjump(ITERJMP, tail, body)
++		fcomp.iterjump(head, tail, body, stmt.For)
+ 
+ 		fcomp.block = body
+ 		fcomp.assign(stmt.For, stmt.Vars)
+@@ -1845,10 +1897,7 @@ func (fcomp *fcomp) comprehension(comp *syntax.Comprehension, clauseIndex int) {
+ 		fcomp.expr(clause.X)
+ 		fcomp.setPos(clause.For)
+ 		fcomp.emit(ITERPUSH)
+-		fcomp.jump(head)
+-
+-		fcomp.block = head
+-		fcomp.condjump(ITERJMP, tail, body)
++		fcomp.iterjump(head, tail, body, clause.For)
+ 
+ 		fcomp.block = body
+ 		fcomp.assign(clause.For, clause.Vars)
+diff --git a/starlark/eval.go b/starlark/eval.go
+index e9bd01214fa8ae6cef7d4a6a1a2a70ccdd103021..3069fd7345b1e8ea9ddf8c57fa1f3cc5225ab3f7 100644
+--- a/starlark/eval.go
++++ b/starlark/eval.go
+@@ -87,8 +87,8 @@ type Thread struct {
+ 	// OnIteration is called after each for-loop iteration decision, if non-nil.
+ 	// This hook enables loop coverage collection. It fires for ITERJMP instructions
+ 	// which control for-loop iteration. The continued parameter indicates whether
+-	// the loop continues (true) or exits (false). Use fn.PositionAt(pc) for position.
+-	// TODO(upstream): trim verbose comments to match codebase style before proposing.
++	// the loop advances (true) or is exhausted (false). With CompileOptions.LoopSites,
++	// fn.LoopSiteAt(pc) identifies the exact for token.
+ 	OnIteration func(fn *Function, pc uint32, continued bool)
+ 
+ 	// Steps a count of abstract computation steps executed
+@@ -344,11 +344,15 @@ type CompileOptions struct {
+ 	// which can change jump threading and placement of backedge step checks;
+ 	// identical step counts for every program are therefore not guaranteed.
+ 	StatementCoverage bool
++
++	// LoopSites records exact for tokens for Function.LoopSiteAt without
++	// changing bytecode. Like StatementCoverage, it prevents Program.Write.
++	LoopSites bool
+ }
+ 
+ // ErrInstrumentedProgramSerialization prevents silently losing in-memory
+-// statement metadata when writing the existing compiled-program format.
+-var ErrInstrumentedProgramSerialization = errors.New("cannot serialize a statement-instrumented program")
++// instrumentation metadata when writing the existing compiled-program format.
++var ErrInstrumentedProgramSerialization = errors.New("cannot serialize an instrumented program")
+ 
+ // StatementPositions returns compiler-emitted executable statement locations,
+ // including locations in nested functions that have not been called. A fresh
+@@ -406,7 +410,7 @@ func (prog *Program) Load(i int) (string, syntax.Position) {
+ 
+ // WriteTo writes the compiled module to the specified output stream.
+ func (prog *Program) Write(out io.Writer) error {
+-	if prog.compiled.StatementCoverage != nil {
++	if prog.compiled.StatementCoverage != nil || prog.compiled.LoopSites != nil {
+ 		return ErrInstrumentedProgramSerialization
+ 	}
+ 	data := prog.compiled.Encode()
+@@ -513,7 +517,8 @@ func FileProgramWithCompileOptions(f *syntax.File, isPredeclared func(string) bo
+ 	}
+ 
+ 	module := f.Module.(*resolve.Module)
+-	compiled := compile.FileWithStatementCoverage(f.Options, f.Stmts, pos, "<toplevel>", module.Locals, module.Globals, compileOpts.StatementCoverage)
++	options := compile.Options(compileOpts)
++	compiled := compile.FileWithOptions(f.Options, f.Stmts, pos, "<toplevel>", module.Locals, module.Globals, options)
+ 
+ 	return &Program{compiled}, nil
+ }
+diff --git a/starlark/loop_site_test.go b/starlark/loop_site_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..a254d5af305a85cd237f7c9bdea5349b0a520ff0
+--- /dev/null
++++ b/starlark/loop_site_test.go
+@@ -0,0 +1,271 @@
++// Copyright 2026 Alberto Cavalcante. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package starlark_test
++
++import (
++	"bytes"
++	"runtime"
++	"testing"
++	"weak"
++
++	"go.starlark.net/starlark"
++	"go.starlark.net/syntax"
++)
++
++func loopProgram(t testing.TB, src string, opts starlark.CompileOptions) *starlark.Program {
++	t.Helper()
++	_, prog, err := starlark.SourceProgramWithCompileOptions(&syntax.FileOptions{}, opts, "same.star", src, starlark.StringDict{}.Has)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return prog
++}
++
++func TestLoopSiteIdentity(t *testing.T) {
++	const src = `def factory(n):
++    def inner():
++        return ["é🚀" for x in range(n) for y in range(2)]
++    return inner
++a = factory(2)()
++b = factory(3)()
++`
++	seen := make(map[starlark.LoopID]bool)
++	for _, coverage := range []bool{false, true} {
++		for range 2 {
++			opts := starlark.CompileOptions{LoopSites: true, StatementCoverage: coverage}
++			prog := loopProgram(t, src, opts)
++			ids := make(map[int32]starlark.LoopID)
++			for range 2 {
++				counts := make(map[int32]int)
++				thread := &starlark.Thread{}
++				thread.OnIteration = func(fn *starlark.Function, pc uint32, advanced bool) {
++					id, pos, ok := fn.LoopSiteAt(pc)
++					if !ok || id == (starlark.LoopID{}) || pos.Filename() != "same.star" || pos.Line != 3 {
++						t.Fatalf("missing or incorrect loop site at pc %d: %v", pc, pos)
++					}
++					if old, found := ids[pos.Col]; found {
++						if old != id {
++							t.Fatal("identity changed across calls or initializations")
++						}
++					} else {
++						if seen[id] {
++							t.Fatal("distinct loops share an identity")
++						}
++						seen[id] = true
++						ids[pos.Col] = id
++					}
++					if advanced {
++						counts[pos.Col]++
++					}
++					for _, other := range []uint32{pc - 1, pc + 1, ^uint32(0)} {
++						checkMissingLoopSite(t, fn, other)
++					}
++				}
++				if _, err := prog.Init(thread, nil); err != nil {
++					t.Fatal(err)
++				}
++				if len(ids) != 2 || counts[22] != 5 || counts[40] != 10 {
++					t.Fatalf("coverage=%t advances by rune column %v", coverage, counts)
++				}
++				t.Logf("coverage=%t advances by rune column %v", coverage, counts)
++			}
++		}
++	}
++}
++
++func checkMissingLoopSite(t *testing.T, fn *starlark.Function, pc uint32) {
++	t.Helper()
++	id, pos, ok := fn.LoopSiteAt(pc)
++	if ok || id != (starlark.LoopID{}) || pos != (syntax.Position{}) {
++		t.Errorf("unexpected loop site at pc %d", pc)
++	}
++}
++
++func TestLoopSiteOptions(t *testing.T) {
++	const src = `def f():
++    for x in range(3):
++        if x == 1:
++            break
++    return x
++    for y in []:
++        pass
++result = f()
++`
++	for _, coverage := range []bool{false, true} {
++		var steps uint64
++		for _, enabled := range []bool{false, true} {
++			prog := loopProgram(t, src, starlark.CompileOptions{
++				StatementCoverage: coverage,
++				LoopSites:         enabled,
++			})
++			var buf bytes.Buffer
++			err := prog.Write(&buf)
++			if enabled || coverage {
++				if err != starlark.ErrInstrumentedProgramSerialization || buf.Len() != 0 {
++					t.Fatalf("instrumented Write: %v, %d bytes", err, buf.Len())
++				}
++			} else {
++				if err != nil {
++					t.Fatal(err)
++				}
++				prog, err = starlark.CompiledProgram(&buf)
++				if err != nil {
++					t.Fatal(err)
++				}
++			}
++			decisions := 0
++			thread := &starlark.Thread{}
++			thread.OnIteration = func(fn *starlark.Function, pc uint32, advanced bool) {
++				decisions++
++				if !advanced {
++					t.Error("unexpected exhaustion after break")
++				}
++				if !enabled {
++					checkMissingLoopSite(t, fn, pc)
++					return
++				}
++				id, pos, ok := fn.LoopSiteAt(pc)
++				if !ok || pos.Line != 2 || pos.Col != 5 {
++					t.Fatalf("unexpected for statement at %v", pos)
++				}
++				if decisions == 1 {
++					allocs := testing.AllocsPerRun(100, func() {
++						if got, _, _ := fn.LoopSiteAt(pc); got != id {
++							t.Fatal("unstable loop identity")
++						}
++					})
++					if allocs != 0 {
++						t.Errorf("lookup allocated %g times", allocs)
++					}
++				}
++			}
++			globals, err := prog.Init(thread, nil)
++			if err != nil || decisions != 2 || globals["result"] != starlark.MakeInt(1) {
++				t.Fatalf("Init: %v, decisions=%d, globals=%v", err, decisions, globals)
++			}
++			if !enabled {
++				steps = thread.ExecutionSteps()
++			} else if steps != thread.ExecutionSteps() {
++				t.Errorf("steps changed from %d to %d", steps, thread.ExecutionSteps())
++			}
++		}
++	}
++}
++
++func TestLoopSiteUnavailable(t *testing.T) {
++	opts := starlark.CompileOptions{LoopSites: true}
++	empty := loopProgram(t, "", opts)
++	var buf bytes.Buffer
++	if err := empty.Write(&buf); err != starlark.ErrInstrumentedProgramSerialization || buf.Len() != 0 {
++		t.Fatalf("empty instrumented Write: %v, %d bytes", err, buf.Len())
++	}
++
++	// A generated syntax tree may have no position for a clause.
++	file, err := new(syntax.FileOptions).Parse("generated.star", "a = [x for x in []]", 0)
++	if err != nil {
++		t.Fatal(err)
++	}
++	syntax.Walk(file, func(n syntax.Node) bool {
++		if clause, ok := n.(*syntax.ForClause); ok {
++			clause.For = syntax.Position{}
++		}
++		return true
++	})
++	prog, err := starlark.FileProgramWithCompileOptions(file, starlark.StringDict{}.Has, opts)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var decisions int
++	thread := &starlark.Thread{}
++	thread.OnIteration = func(fn *starlark.Function, pc uint32, advanced bool) {
++		decisions++
++		checkMissingLoopSite(t, fn, pc)
++	}
++	if _, err := prog.Init(thread, nil); err != nil || decisions != 1 {
++		t.Fatalf("empty loop: %d decisions, %v", decisions, err)
++	}
++}
++
++func TestLoopSiteRetention(t *testing.T) {
++	id, fn, module, prog, payload := observeClosure(t)
++	for range 5 {
++		runtime.GC()
++		if fn.Value() == nil && module.Value() == nil && prog.Value() == nil && payload.Value() == nil {
++			break
++		}
++	}
++	if fn.Value() != nil || module.Value() != nil || prog.Value() != nil || payload.Value() != nil {
++		t.Error("closure, module, program or payload still live after collection")
++	}
++	runtime.KeepAlive(id)
++}
++
++func observeClosure(t *testing.T) (starlark.LoopID, weak.Pointer[starlark.Function], weak.Pointer[starlark.Module], weak.Pointer[starlark.Program], weak.Pointer[starlark.List]) {
++	t.Helper()
++	prog := loopProgram(t, `def factory(xs):
++    def inner():
++        return [x for x in xs]
++    return inner
++payload = [1,2,3]
++f = factory(payload)
++result = f()
++`, starlark.CompileOptions{LoopSites: true})
++	var id starlark.LoopID
++	thread := &starlark.Thread{}
++	thread.OnIteration = func(fn *starlark.Function, pc uint32, _ bool) { id, _, _ = fn.LoopSiteAt(pc) }
++	globals, err := prog.Init(thread, nil)
++	if err != nil || id == (starlark.LoopID{}) {
++		t.Fatalf("missing loop ID or evaluation failed: %v", err)
++	}
++	fn := globals["f"].(*starlark.Function)
++	return id, weak.Make(fn), weak.Make(fn.Module()), weak.Make(prog), weak.Make(globals["payload"].(*starlark.List))
++}
++
++func BenchmarkLoopSites(b *testing.B) {
++	const src = `result = [x for x in range(100)]`
++	for _, tc := range []struct {
++		name        string
++		sites, hook bool
++	}{
++		{"default", false, false},
++		{"metadata", true, false},
++		{"callback", false, true},
++		{"lookup", true, true},
++	} {
++		b.Run(tc.name, func(b *testing.B) {
++			opts := starlark.CompileOptions{LoopSites: tc.sites}
++			if !tc.hook {
++				b.Run("compile", func(b *testing.B) {
++					for b.Loop() {
++						loopProgram(b, src, opts)
++					}
++				})
++			}
++			prog := loopProgram(b, src, opts)
++			b.Run("eval", func(b *testing.B) {
++				thread := &starlark.Thread{}
++				count := 0
++				if tc.hook {
++					thread.OnIteration = func(fn *starlark.Function, pc uint32, _ bool) {
++						if tc.sites {
++							if _, _, ok := fn.LoopSiteAt(pc); !ok {
++								b.Fatal("missing loop site")
++							}
++						}
++						count++
++					}
++				}
++				for b.Loop() {
++					if _, err := prog.Init(thread, nil); err != nil {
++						b.Fatal(err)
++					}
++				}
++				if tc.hook && count != 101*b.N {
++					b.Fatal("wrong iteration count")
++				}
++			})
++		})
++	}
++}
+diff --git a/starlark/value.go b/starlark/value.go
+index 9305a7957024304102d3537144b2faaa9f80fae5..983728ad0b761a92e1b2ac48aea2962f117c426c 100644
+--- a/starlark/value.go
++++ b/starlark/value.go
+@@ -779,6 +779,20 @@ func (fn *Function) Position() syntax.Position { return fn.funcode.Pos }
+ // TODO(upstream): trim verbose comments to match codebase style before proposing.
+ func (fn *Function) PositionAt(pc uint32) syntax.Position { return fn.funcode.Position(pc) }
+ 
++// LoopID identifies one compiled for statement or comprehension clause.
++// It is comparable and can be retained without keeping the function, program,
++// or guest values alive. Closures of the same code share IDs. Recompiling
++// creates new IDs, even for identical source. The zero value is invalid.
++type LoopID struct{ token *byte }
++
++// LoopSiteAt returns the ID and exact for token position for an OnIteration PC.
++// It returns zero values and false if LoopSites was disabled, the token position
++// is unavailable, or pc does not point to an iteration decision in fn.
++func (fn *Function) LoopSiteAt(pc uint32) (LoopID, syntax.Position, bool) {
++	token, pos, ok := fn.funcode.LoopSiteAt(pc)
++	return LoopID{token}, pos, ok
++}
++
+ // StatementAt reports an opt-in statement-entry marker at exactly pc.
+ // It returns false for normal code and for PCs that are not markers.
+ func (fn *Function) StatementAt(pc uint32) (syntax.Position, bool) {

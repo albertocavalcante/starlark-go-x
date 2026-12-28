@@ -1,3 +1,7 @@
+// Modifications Copyright 2026 Alberto Cavalcante. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
 // Package compile defines the Starlark bytecode compiler.
 // It is an internal package of the Starlark interpreter and is not directly accessible to clients.
 //
@@ -319,6 +323,23 @@ type Program struct {
 	Toplevel          *Funcode              // module initialization function
 	Recursion         bool                  // disable recursion check for functions in this file
 	StatementCoverage map[*Funcode]Coverage // nil unless instrumented; not serialized
+	LoopSites         map[loopKey]loopSite  // nil unless requested; not serialized
+}
+
+type loopKey struct {
+	fn *Funcode
+	pc uint32
+}
+
+type loopSite struct {
+	token *byte
+	pos   syntax.Position
+}
+
+// LoopSiteAt looks up an exact ITERJMP instruction.
+func (fn *Funcode) LoopSiteAt(pc uint32) (*byte, syntax.Position, bool) {
+	site, ok := fn.Prog.LoopSites[loopKey{fn, pc}]
+	return site.token, site.pos, ok
 }
 
 // Coverage contains metadata for reachable bytecode in one function.
@@ -401,6 +422,12 @@ type fcomp struct {
 	loops              []loop
 	block              *block
 	statementPositions []syntax.Position // marker ID -> source position
+	loopHeads          []loopHead
+}
+
+type loopHead struct {
+	block *block
+	pos   syntax.Position
 }
 
 type loop struct {
@@ -522,11 +549,17 @@ func Expr(opts *syntax.FileOptions, expr syntax.Expr, name string, locals []*res
 // File compiles the statements of a file into a program.
 // The options must be consistent with those used when parsing stmts.
 func File(opts *syntax.FileOptions, stmts []syntax.Stmt, pos syntax.Position, name string, locals, globals []*resolve.Binding) *Program {
-	return FileWithStatementCoverage(opts, stmts, pos, name, locals, globals, false)
+	return FileWithOptions(opts, stmts, pos, name, locals, globals, Options{})
 }
 
-// FileWithStatementCoverage optionally inserts statement-entry markers.
-func FileWithStatementCoverage(opts *syntax.FileOptions, stmts []syntax.Stmt, pos syntax.Position, name string, locals, globals []*resolve.Binding, enabled bool) *Program {
+// Options selects optional compiler instrumentation.
+type Options struct {
+	StatementCoverage bool
+	LoopSites         bool
+}
+
+// FileWithOptions compiles a file with the requested instrumentation.
+func FileWithOptions(opts *syntax.FileOptions, stmts []syntax.Stmt, pos syntax.Position, name string, locals, globals []*resolve.Binding, options Options) *Program {
 	pcomp := &pcomp{
 		prog: &Program{
 			Globals:   bindings(globals),
@@ -536,7 +569,10 @@ func FileWithStatementCoverage(opts *syntax.FileOptions, stmts []syntax.Stmt, po
 		constants: make(map[any]uint32),
 		functions: make(map[*Funcode]uint32),
 	}
-	if enabled {
+	if options.LoopSites {
+		pcomp.prog.LoopSites = make(map[loopKey]loopSite)
+	}
+	if options.StatementCoverage {
 		pcomp.prog.StatementCoverage = make(map[*Funcode]Coverage)
 	}
 	pcomp.prog.Toplevel = pcomp.function(name, pos, stmts, locals, nil)
@@ -694,6 +730,14 @@ func (pcomp *pcomp) function(name string, pos syntax.Position, stmts []syntax.St
 
 	fn := fcomp.fn
 	fn.MaxStack = maxstack
+	for _, head := range fcomp.loopHeads {
+		if head.block.index >= 0 { // reachable
+			// Distinct non-zero-sized allocations give each site a unique
+			// identity without retaining the function or its program.
+			key := loopKey{fn, head.block.addr}
+			pcomp.prog.LoopSites[key] = loopSite{new(byte), head.pos}
+		}
+	}
 
 	// Emit bytecode (and position table).
 	if Disassemble {
@@ -985,6 +1029,17 @@ func (fcomp *fcomp) jump(b *block) {
 	fcomp.block = nil
 }
 
+// iterjump gives ITERJMP its own block so its PC is the block's final address.
+func (fcomp *fcomp) iterjump(head, tail, body *block, pos syntax.Position) {
+	fcomp.jump(head)
+	fcomp.block = head
+	known := pos.IsValid() && pos.Line > 0 && pos.Col > 0
+	if fcomp.pcomp.prog.LoopSites != nil && known {
+		fcomp.loopHeads = append(fcomp.loopHeads, loopHead{head, pos})
+	}
+	fcomp.condjump(ITERJMP, tail, body)
+}
+
 // condjump emits a conditional jump (CJMP or ITERJMP)
 // to the specified true/false blocks.
 // (For ITERJMP, the cases are jmp/f/ok and cjmp/t/exhausted.)
@@ -1238,10 +1293,7 @@ func (fcomp *fcomp) stmt(stmt syntax.Stmt) {
 		fcomp.expr(stmt.X)
 		fcomp.setPos(stmt.For)
 		fcomp.emit(ITERPUSH)
-		fcomp.jump(head)
-
-		fcomp.block = head
-		fcomp.condjump(ITERJMP, tail, body)
+		fcomp.iterjump(head, tail, body, stmt.For)
 
 		fcomp.block = body
 		fcomp.assign(stmt.For, stmt.Vars)
@@ -1845,10 +1897,7 @@ func (fcomp *fcomp) comprehension(comp *syntax.Comprehension, clauseIndex int) {
 		fcomp.expr(clause.X)
 		fcomp.setPos(clause.For)
 		fcomp.emit(ITERPUSH)
-		fcomp.jump(head)
-
-		fcomp.block = head
-		fcomp.condjump(ITERJMP, tail, body)
+		fcomp.iterjump(head, tail, body, clause.For)
 
 		fcomp.block = body
 		fcomp.assign(clause.For, clause.Vars)

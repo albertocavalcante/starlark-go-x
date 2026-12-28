@@ -351,6 +351,21 @@
         "go run ./fork -revision HEAD"
       ],
       "upstream_disposition": "performance improvement candidate for google/starlark-go"
+    },
+    {
+      "id": "loop-sites",
+      "file": "026-loop-sites.patch",
+      "sha256": "e3ec19d7d9eee4bf790856be17b3fbed53c95ad5d62bf04f9a7ab3ff9cf9350d",
+      "reason": "Give iteration callbacks exact for token positions and compact identities that distinguish separately compiled loops.",
+      "dependencies": [
+        "iteration-hook",
+        "statement-coverage"
+      ],
+      "tests": [
+        "go test -race ./starlark -run TestLoopSite",
+        "go run ./fork -revision HEAD"
+      ],
+      "upstream_disposition": "independent fork API/maintenance"
     }
   ]
 }
