@@ -779,6 +779,20 @@ func (fn *Function) Position() syntax.Position { return fn.funcode.Pos }
 // TODO(upstream): trim verbose comments to match codebase style before proposing.
 func (fn *Function) PositionAt(pc uint32) syntax.Position { return fn.funcode.Position(pc) }
 
+// LoopID identifies one compiled for statement or comprehension clause.
+// It is comparable and can be retained without keeping the function, program,
+// or guest values alive. Closures of the same code share IDs. Recompiling
+// creates new IDs, even for identical source. The zero value is invalid.
+type LoopID struct{ token *byte }
+
+// LoopSiteAt returns the ID and exact for token position for an OnIteration PC.
+// It returns zero values and false if LoopSites was disabled, the token position
+// is unavailable, or pc does not point to an iteration decision in fn.
+func (fn *Function) LoopSiteAt(pc uint32) (LoopID, syntax.Position, bool) {
+	token, pos, ok := fn.funcode.LoopSiteAt(pc)
+	return LoopID{token}, pos, ok
+}
+
 // StatementAt reports an opt-in statement-entry marker at exactly pc.
 // It returns false for normal code and for PCs that are not markers.
 func (fn *Function) StatementAt(pc uint32) (syntax.Position, bool) {

@@ -89,6 +89,39 @@ compiler revisions. Source positions do not enumerate all executable lines or
 possible branches. Observed events alone do not establish a complete coverage
 denominator. No zero-overhead claim is made for unset hooks.
 
+## Identify a loop
+
+On revisions with the `loop-sites` patch, pass
+`starlark.CompileOptions{LoopSites: true}` to
+`SourceProgramWithCompileOptions` or `FileProgramWithCompileOptions`.
+Use keyed option literals when upgrading. Enable the option separately for each
+loaded module that you want to observe. Statement coverage is independent.
+
+```go
+thread.OnIteration = func(fn *starlark.Function, pc uint32, advanced bool) {
+    id, pos, ok := fn.LoopSiteAt(pc)
+    if ok && advanced {
+        recordAdvance(id, pos)
+    }
+}
+```
+
+For `[x for x in range(3) if x == 0]`, the callback sees three advances
+and one exhaustion. Only one element reaches the result. A `break` or
+`return` can leave a loop without an exhaustion event.
+
+Each `for` token gets its own ID and one-based line and rune column.
+Closures of the same compiled code share IDs. Compiling the same source twice
+creates distinct IDs. Use the comparable ID as an in-memory key and keep the
+position for display. Retaining the ID alone keeps no guest data alive.
+Bound the number of sites retained by a long-running collector.
+
+A missing token position, uninstrumented function or unrelated PC returns
+zero values and false. `PositionAt` may refer to a preceding instruction.
+Loop metadata leaves bytecode unchanged and lives only in memory.
+`Program.Write` returns `ErrInstrumentedProgramSerialization` when enabled.
+Omit the option and recompile to write the usual program format.
+
 ## Logical resource budget
 
 This API requires a revision whose manifest includes `resource-budget`. The
