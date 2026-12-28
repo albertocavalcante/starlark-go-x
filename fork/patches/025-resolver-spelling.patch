@@ -1,0 +1,311 @@
+diff --git a/internal/spell/index_test.go b/internal/spell/index_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..9117e55d4acd4c7cf9f4089b70b3e1813b08fe34
+--- /dev/null
++++ b/internal/spell/index_test.go
+@@ -0,0 +1,120 @@
++// Copyright (c) 2026 Alberto Cavalcante. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++package spell
++
++import (
++	"sort"
++	"testing"
++)
++
++// resolverNearest is the resolver's original behavior: it sorts all visible
++// names before asking Nearest to choose the first closest candidate.
++func resolverNearest(x string, globals, locals []string) string {
++	names := append([]string(nil), globals...)
++	names = append(names, locals...)
++	sort.Strings(names)
++	return Nearest(x, names)
++}
++
++func TestIndexNearest(t *testing.T) {
++	tests := []struct {
++		name    string
++		globals []string
++		locals  []string
++		queries []string
++	}{
++		{"empty", nil, nil, []string{"", "missing", "_"}},
++		{"case and underscores", []string{"Foo_Bar", "fooBar", "FOO_BAR", "other"}, []string{"foo_bar"}, []string{"foobar", "FOO__BAR", "foo_baz"}},
++		{"unicode", []string{"Éclair", "é_clair", "日本語", "Ångström"}, []string{"éclair", "日本人"}, []string{"ÉCLAIR", "日本語", "日本文", "ångström"}},
++		{"ties and duplicates", []string{"cat", "bat", "cat"}, []string{"hat", "bat"}, []string{"mat", "cat", "dat"}},
++		{"thresholds", []string{"", "a", "ab", "abc", "abcd", "abxy", "verylongname"}, nil, []string{"", "_", "a", "z", "ab", "zz", "abcd", "abcz", "abzz", "verylongnam"}},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			var index Index
++			for _, name := range tt.globals {
++				index.Add(name)
++			}
++			for _, query := range tt.queries {
++				want := resolverNearest(query, tt.globals, tt.locals)
++				// Repetition also exercises any memoized result.
++				for i := 0; i < 2; i++ {
++					if got := index.Nearest(query, tt.locals); got != want {
++						t.Errorf("Nearest(%q, %q) = %q, want %q", query, tt.locals, got, want)
++					}
++				}
++			}
++		})
++	}
++}
++
++func TestIndexScopeAndGlobalChanges(t *testing.T) {
++	var index Index
++	var globals []string
++	check := func(query string, locals []string) {
++		t.Helper()
++		want := resolverNearest(query, globals, locals)
++		if got := index.Nearest(query, locals); got != want {
++			t.Errorf("Nearest(%q, %q), globals %q = %q, want %q", query, locals, globals, got, want)
++		}
++	}
++	add := func(name string) {
++		index.Add(name)
++		globals = append(globals, name)
++	}
++
++	// Cache a miss, then introduce a matching global.
++	check("widget", nil)
++	add("widget")
++	check("widget", nil)
++
++	// Cache a result, then add a lexically earlier equal-distance candidate.
++	add("cat")
++	check("mat", nil)
++	add("bat")
++	check("mat", nil)
++
++	// Change the same backing slice and return to earlier scopes.
++	locals := []string{"hat"}
++	check("mat", locals)
++	locals[0] = "aat"
++	check("mat", locals)
++	check("mat", []string{"hat"})
++	check("mat", nil)
++	check("mat", []string{"zoo", "aat"})
++	check("mat", []string{"aat", "zoo"})
++	add("aat")
++	check("mat", nil)
++	check("mat", locals)
++}
++
++func TestIndexDifferential(t *testing.T) {
++	// A small deterministic cross-product covers different lengths, folded
++	// names, ordering and local scopes without relying on random seeds.
++	names := []string{"", "a", "b", "ab", "ba", "aa", "A_B", "ab_", "é", "É", "猫"}
++	var index Index
++	var globals []string
++	for _, global := range names {
++		index.Add(global)
++		globals = append(globals, global)
++		for _, query := range names {
++			for _, local := range names {
++				locals := []string{local}
++				want := resolverNearest(query, globals, locals)
++				if got := index.Nearest(query, locals); got != want {
++					t.Fatalf("Nearest(%q, %q), globals %q = %q, want %q", query, locals, globals, got, want)
++				}
++			}
++		}
++	}
++}
++
++func TestNearestKeepsInputOrderOnTie(t *testing.T) {
++	for _, candidates := range [][]string{{"cat", "bat"}, {"bat", "cat"}} {
++		if got := Nearest("mat", candidates); got != candidates[0] {
++			t.Errorf("Nearest(%q, %q) = %q, want first candidate %q", "mat", candidates, got, candidates[0])
++		}
++	}
++}
+diff --git a/internal/spell/spell.go b/internal/spell/spell.go
+index 6f0db1cc7c9630b170d84b5510a9b12b541ee808..63d2da78969c8a6fb83585902e42080781006215 100644
+--- a/internal/spell/spell.go
++++ b/internal/spell/spell.go
+@@ -1,4 +1,8 @@
+-// Package spell file defines a simple spelling checker for use in attribute errors
++// Modifications Copyright 2026 Alberto Cavalcante. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Package spell defines a simple spelling checker for use in attribute errors
+ // such as "no such field .foo; did you mean .food?".
+ package spell
+ 
+@@ -11,16 +15,6 @@ import (
+ // nearest to x using the Levenshtein metric,
+ // or "" if none were promising.
+ func Nearest(x string, candidates []string) string {
+-	// Ignore underscores and case when matching.
+-	fold := func(s string) string {
+-		return strings.Map(func(r rune) rune {
+-			if r == '_' {
+-				return -1
+-			}
+-			return unicode.ToLower(r)
+-		}, s)
+-	}
+-
+ 	x = fold(x)
+ 
+ 	var best string
+@@ -35,6 +29,79 @@ func Nearest(x string, candidates []string) string {
+ 	return best
+ }
+ 
++// Ignore underscores and case when matching.
++func fold(s string) string {
++	return strings.Map(func(r rune) rune {
++		if r == '_' {
++			return -1
++		}
++		return unicode.ToLower(r)
++	}, s)
++}
++
++// Index reuses global spelling candidates across lookups in one resolver.
++// The zero value is ready for use.
++type Index struct {
++	byLength map[int][]candidate
++	memo     map[string]match
++}
++
++type candidate struct {
++	name, folded string
++}
++
++type match struct {
++	name string
++	dist int
++}
++
++// Add registers a global. Even an equal-distance name can change a hint.
++func (idx *Index) Add(name string) {
++	if idx.byLength == nil {
++		idx.byLength = make(map[int][]candidate)
++	}
++	s := fold(name)
++	idx.byLength[len(s)] = append(idx.byLength[len(s)], candidate{name, s})
++	idx.memo = nil
++}
++
++// Nearest is like Nearest on the sorted union of globals and locals.
++// Only global results, including misses, are shared between scopes.
++func (idx *Index) Nearest(x string, locals []string) string {
++	x = fold(x)
++	best, ok := idx.memo[x]
++	if !ok {
++		limit := (len(x) + 1) / 2
++		best.dist = limit
++		for length, names := range idx.byLength {
++			// Each insertion or deletion changes the byte length by one.
++			if abs(len(x)-length) >= limit {
++				continue
++			}
++			for _, c := range names {
++				best.consider(x, c.name, c.folded)
++			}
++		}
++		if idx.memo == nil {
++			idx.memo = make(map[string]match)
++		}
++		idx.memo[x] = best
++	}
++	for _, name := range locals {
++		best.consider(x, name, fold(name))
++	}
++	return best.name
++}
++
++func (best *match) consider(x, name, folded string) {
++	d := levenshtein(x, folded, best.dist)
++	// The initial bound is exclusive. Once a match exists, break ties
++	// by the original spelling, independently of map iteration order.
++	if d < best.dist || d == best.dist && name < best.name {
++		best.name, best.dist = name, d
++	}
++}
++
+ // levenshtein returns the non-negative Levenshtein edit distance
+ // between the byte strings x and y.
+ //
+diff --git a/resolve/resolve.go b/resolve/resolve.go
+index 962e6a5692ca2a07eac171e301d1927a5062a461..7c3cd840ade4b99b2c71d4c628e541099299fbdb 100644
+--- a/resolve/resolve.go
++++ b/resolve/resolve.go
+@@ -85,7 +85,6 @@ package resolve // import "go.starlark.net/resolve"
+ import (
+ 	"fmt"
+ 	"log"
+-	"sort"
+ 	"strings"
+ 
+ 	"go.starlark.net/internal/spell"
+@@ -232,6 +231,11 @@ type resolver struct {
+ 	moduleLocals  []*Binding
+ 	moduleGlobals []*Binding
+ 
++	// Built lazily on the first miss. moduleGlobals is append-only and
++	// may grow between misses in a REPL chunk or during top-level resolution.
++	spellings      spell.Index
++	indexedGlobals int
++
+ 	// globals maps each global name in the module to its binding.
+ 	// predeclared does the same for predeclared and universal names.
+ 	globals     map[string]*Binding
+@@ -481,12 +485,11 @@ func (r *resolver) spellcheck(use use) string {
+ 	// We have no way to enumerate the sets whose membership
+ 	// tests are isPredeclared, isUniverse, and isGlobal,
+ 	// which includes prior names in the REPL session.
+-	for _, bind := range r.moduleGlobals {
+-		names = append(names, bind.First.Name)
++	for _, bind := range r.moduleGlobals[r.indexedGlobals:] {
++		r.spellings.Add(bind.First.Name)
+ 	}
+-
+-	sort.Strings(names)
+-	return spell.Nearest(use.id.Name, names)
++	r.indexedGlobals = len(r.moduleGlobals)
++	return r.spellings.Nearest(use.id.Name, names)
+ }
+ 
+ // resolveLocalUses is called when leaving a container (function/module)
+diff --git a/resolve/testdata/resolve.star b/resolve/testdata/resolve.star
+index 55612c8f27cae29299a46afed20bd57633c7e9fe..3ecb797ff81c0b8b8bd00df8dc35a570c5f7a003 100644
+--- a/resolve/testdata/resolve.star
++++ b/resolve/testdata/resolve.star
+@@ -355,6 +355,28 @@ def f(**kwargs): pass
+ f(a=1, a=1) ### `keyword argument "a" is repeated`
+ 
+ 
++---
++# A spelling shared by several functions can have a different best match
++# in each. Equal distances are broken by the original name.
++cat = 1
++def a(car):
++   return cab ### `undefined: cab \(did you mean car\?\)`
++def b(can):
++   return cab ### `undefined: cab \(did you mean can\?\)`
++def c(capital):
++   return cab ### `undefined: cab \(did you mean cat\?\)`
++def d(caz):
++   return cab ### `undefined: cab \(did you mean cat\?\)`
++
++---
++# option:globalreassign
++# Top-level uses are resolved in order. A later global can improve a hint.
++M(hollo) ### `undefined: hollo$`
++hello = 1
++M(hollo) ### `undefined: hollo \(did you mean hello\?\)`
++holly = 2
++M(hollo) ### `undefined: hollo \(did you mean hello\?\)`
++
+ ---
+ # spelling
+ 

@@ -356,6 +356,28 @@ f(a=1, a=1) ### `keyword argument "a" is repeated`
 
 
 ---
+# A spelling shared by several functions can have a different best match
+# in each. Equal distances are broken by the original name.
+cat = 1
+def a(car):
+   return cab ### `undefined: cab \(did you mean car\?\)`
+def b(can):
+   return cab ### `undefined: cab \(did you mean can\?\)`
+def c(capital):
+   return cab ### `undefined: cab \(did you mean cat\?\)`
+def d(caz):
+   return cab ### `undefined: cab \(did you mean cat\?\)`
+
+---
+# option:globalreassign
+# Top-level uses are resolved in order. A later global can improve a hint.
+M(hollo) ### `undefined: hollo$`
+hello = 1
+M(hollo) ### `undefined: hollo \(did you mean hello\?\)`
+holly = 2
+M(hollo) ### `undefined: hollo \(did you mean hello\?\)`
+
+---
 # spelling
 
 print = U

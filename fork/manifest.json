@@ -339,6 +339,18 @@
         "go run ./fork -revision HEAD"
       ],
       "upstream_disposition": "upstream bugfix candidate for google/starlark-go"
+    },
+    {
+      "id": "resolver-spelling",
+      "file": "025-resolver-spelling.patch",
+      "sha256": "a4f1cac1d165749fb756afaeb64bbe06dedbb541604b7f6a147be638c9fc8432",
+      "reason": "Reuse folded module globals and cache spelling hints while checking local candidates separately at each use.",
+      "dependencies": [],
+      "tests": [
+        "go test -race ./internal/spell ./resolve ./starlark",
+        "go run ./fork -revision HEAD"
+      ],
+      "upstream_disposition": "performance improvement candidate for google/starlark-go"
     }
   ]
 }

@@ -85,7 +85,6 @@ package resolve // import "go.starlark.net/resolve"
 import (
 	"fmt"
 	"log"
-	"sort"
 	"strings"
 
 	"go.starlark.net/internal/spell"
@@ -231,6 +230,11 @@ type resolver struct {
 	// moduleGlobals contains the global variables of the module.
 	moduleLocals  []*Binding
 	moduleGlobals []*Binding
+
+	// Built lazily on the first miss. moduleGlobals is append-only and
+	// may grow between misses in a REPL chunk or during top-level resolution.
+	spellings      spell.Index
+	indexedGlobals int
 
 	// globals maps each global name in the module to its binding.
 	// predeclared does the same for predeclared and universal names.
@@ -481,12 +485,11 @@ func (r *resolver) spellcheck(use use) string {
 	// We have no way to enumerate the sets whose membership
 	// tests are isPredeclared, isUniverse, and isGlobal,
 	// which includes prior names in the REPL session.
-	for _, bind := range r.moduleGlobals {
-		names = append(names, bind.First.Name)
+	for _, bind := range r.moduleGlobals[r.indexedGlobals:] {
+		r.spellings.Add(bind.First.Name)
 	}
-
-	sort.Strings(names)
-	return spell.Nearest(use.id.Name, names)
+	r.indexedGlobals = len(r.moduleGlobals)
+	return r.spellings.Nearest(use.id.Name, names)
 }
 
 // resolveLocalUses is called when leaving a container (function/module)
