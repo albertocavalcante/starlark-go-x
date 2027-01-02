@@ -51,6 +51,38 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+func TestErrorKinds(t *testing.T) {
+	loadGlobal := &syntax.FileOptions{LoadBindsGlobally: true}
+	for _, test := range []struct {
+		src  string
+		opts *syntax.FileOptions
+		kind resolve.ErrorKind
+		hint string
+	}{
+		{"zzz", nil, resolve.UndefinedName, ""},
+		{"count = 1; coumt", nil, resolve.UndefinedName, "count"},
+		{"x = 1; x = 2", nil, resolve.Reassigned, ""},
+		{"load('m', 'x'); x = 2", nil, resolve.Reassigned, ""},
+		{"load('m', 'x'); load('n', 'x')", nil, resolve.Reassigned, ""},
+		{"load('m', 'x'); load('n', 'x')", loadGlobal, resolve.Reassigned, ""},
+		{"load('m', x='_x')", nil, resolve.PrivateLoad, ""},
+		{"return", nil, resolve.OtherError, ""},
+	} {
+		opts := test.opts
+		if opts == nil {
+			opts = new(syntax.FileOptions)
+		}
+		f, err := opts.Parse("x.star", test.src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		errs, _ := resolve.File(f, isPredeclared, isUniversal).(resolve.ErrorList)
+		if len(errs) != 1 || errs[0].Kind != test.kind || errs[0].Hint != test.hint {
+			t.Errorf("%s: got %+v, want one error of kind %d with hint %q", test.src, errs, test.kind, test.hint)
+		}
+	}
+}
+
 func TestDefVarargsAndKwargsSet(t *testing.T) {
 	source := "def f(*args, **kwargs): pass\n"
 	file, err := syntax.Parse("foo.star", source, 0)
