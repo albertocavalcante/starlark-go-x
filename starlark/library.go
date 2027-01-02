@@ -1490,7 +1490,7 @@ func string_capitalize(_ *Thread, b *Builtin, args Tuple, kwargs []Tuple) (Value
 // - codepoints: successive substrings that encode a single Unicode code point.
 // - elem_ords: numeric values of successive bytes
 // - codepoint_ords: numeric values of successive Unicode code points
-func string_iterable(_ *Thread, b *Builtin, args Tuple, kwargs []Tuple) (Value, error) {
+func string_iterable(thread *Thread, b *Builtin, args Tuple, kwargs []Tuple) (Value, error) {
 	if err := UnpackPositionalArgs(b.Name(), args, kwargs, 0); err != nil {
 		return nil, err
 	}
@@ -1499,9 +1499,18 @@ func string_iterable(_ *Thread, b *Builtin, args Tuple, kwargs []Tuple) (Value, 
 	codepoints := b.Name()[0] == 'c'
 	if codepoints {
 		return stringCodepoints{s, ords}, nil
-	} else {
-		return stringElems{s, ords}, nil
 	}
+	elems := stringElems{s, ords}
+	if thread != nil && thread.StringElemsAsList && !ords {
+		list := make([]Value, len(s))
+		for i := range list {
+			list[i] = elems.Index(i)
+		}
+		frozen := NewList(list)
+		frozen.Freeze()
+		return frozen, nil
+	}
+	return elems, nil
 }
 
 // bytes_elems returns an unspecified iterable value whose
