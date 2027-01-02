@@ -480,8 +480,12 @@ func (r *resolver) useToplevel(use use) (bind *Binding) {
 		if n != "" {
 			hint = fmt.Sprintf(" (did you mean %s?)", n)
 		}
-		r.errorKind(UndefinedName, id.NamePos, "undefined: %s%s", id.Name, hint)
-		r.errors[len(r.errors)-1].Hint = n
+		r.errors = append(r.errors, Error{
+			Pos:  id.NamePos,
+			Msg:  fmt.Sprintf("undefined: %s%s", id.Name, hint),
+			Kind: UndefinedName,
+			Hint: n,
+		})
 	}
 	id.Binding = bind
 	return bind

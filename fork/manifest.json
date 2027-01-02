@@ -370,9 +370,10 @@
     {
       "id": "resolve-error-kinds",
       "file": "028-resolve-error-kinds.patch",
-      "sha256": "24260597a5d9b12702d36f50df44402ec6ddc6e6620ac74f7e356334b2fdca0c",
+      "sha256": "0756e6b58c21bc5d05d0c95e2440dc13ab3cfe3ff619baab48e7bd91368e7b59",
       "reason": "Give resolver errors a kind and the suggested name, so that callers need not parse messages.",
       "dependencies": [
+        "annotation-safety",
         "resolver-spelling"
       ],
       "tests": [
