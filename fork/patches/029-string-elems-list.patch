@@ -1,0 +1,244 @@
+diff --git a/repl/load_test.go b/repl/load_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..45cc8e41671f34f9163f9a163cf399e741d20f11
+--- /dev/null
++++ b/repl/load_test.go
+@@ -0,0 +1,44 @@
++// Copyright 2027 Alberto Cavalcante. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package repl_test
++
++import (
++	"fmt"
++	"os"
++	"path/filepath"
++	"testing"
++
++	"go.starlark.net/repl"
++	"go.starlark.net/starlark"
++	"go.starlark.net/syntax"
++)
++
++func TestLoadKeepsStringElemsAsList(t *testing.T) {
++	dir := t.TempDir()
++	inner := filepath.Join(dir, "inner.star")
++	outer := filepath.Join(dir, "outer.star")
++	for file, src := range map[string]string{
++		inner: `kind = type("ab".elems())`,
++		outer: fmt.Sprintf("load(%q, inner = \"kind\")\nkind = inner", inner),
++	} {
++		if err := os.WriteFile(file, []byte(src), 0o600); err != nil {
++			t.Fatal(err)
++		}
++	}
++
++	for asList, want := range map[bool]starlark.String{false: "string.elems", true: "list"} {
++		thread := &starlark.Thread{
++			Load:              repl.MakeLoadOptions(&syntax.FileOptions{}),
++			StringElemsAsList: asList,
++		}
++		globals, err := thread.Load(thread, outer)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if got := globals["kind"]; got != want {
++			t.Errorf("StringElemsAsList %t: type in a module loaded by a module = %v, want %s", asList, got, want)
++		}
++	}
++}
+diff --git a/repl/repl.go b/repl/repl.go
+index 78aac1147a62e2a331c76e3f4fa1818b020e2a30..f11046d454ccb4eef664da2dce4a91ab0bf50696 100644
+--- a/repl/repl.go
++++ b/repl/repl.go
+@@ -168,6 +168,8 @@ func MakeLoad() func(thread *starlark.Thread, module string) (starlark.StringDic
+ // MakeLoadOptions returns a simple sequential implementation of module loading
+ // suitable for use in the REPL.
+ // Each function returned by MakeLoadOptions accesses a distinct private cache.
++// A module runs with the Load and StringElemsAsList of the thread that loads it
++// first.
+ func MakeLoadOptions(opts *syntax.FileOptions) func(thread *starlark.Thread, module string) (starlark.StringDict, error) {
+ 	type entry struct {
+ 		globals starlark.StringDict
+@@ -188,7 +190,11 @@ func MakeLoadOptions(opts *syntax.FileOptions) func(thread *starlark.Thread, mod
+ 			cache[module] = nil
+ 
+ 			// Load it.
+-			thread := &starlark.Thread{Name: "exec " + module, Load: thread.Load}
++			thread := &starlark.Thread{
++				Name:              "exec " + module,
++				Load:              thread.Load,
++				StringElemsAsList: thread.StringElemsAsList,
++			}
+ 			globals, err := starlark.ExecFileOptions(opts, thread, module, nil, nil)
+ 			e = &entry{globals, err}
+ 
+diff --git a/starlark/eval.go b/starlark/eval.go
+index 3069fd7345b1e8ea9ddf8c57fa1f3cc5225ab3f7..d7525d28221ef221bea831229d2b0348a14d2b3a 100644
+--- a/starlark/eval.go
++++ b/starlark/eval.go
+@@ -56,6 +56,12 @@ type Thread struct {
+ 	// See BudgetUsage for the intentionally limited accounting coverage.
+ 	Budget *Budget
+ 
++	// StringElemsAsList makes string.elems return a frozen list, as Bazel does.
++	// By default it returns an opaque iterable, as the Starlark spec says.
++	// The thread that calls elems decides, so set it on every thread, including
++	// those that a Load function creates.
++	StringElemsAsList bool
++
+ 	// OnExec is called before each bytecode instruction is executed, if non-nil.
+ 	// This hook enables coverage instrumentation, debugging, and tracing.
+ 	// The callback receives the executing function and program counter;
+diff --git a/starlark/library.go b/starlark/library.go
+index 5e3ffb4bf700972c0fca22d8ed0d765b4d5557d2..48452e7008a16807a4ce7dfb353fe2cf5636631c 100644
+--- a/starlark/library.go
++++ b/starlark/library.go
+@@ -1490,7 +1490,7 @@ func string_capitalize(_ *Thread, b *Builtin, args Tuple, kwargs []Tuple) (Value
+ // - codepoints: successive substrings that encode a single Unicode code point.
+ // - elem_ords: numeric values of successive bytes
+ // - codepoint_ords: numeric values of successive Unicode code points
+-func string_iterable(_ *Thread, b *Builtin, args Tuple, kwargs []Tuple) (Value, error) {
++func string_iterable(thread *Thread, b *Builtin, args Tuple, kwargs []Tuple) (Value, error) {
+ 	if err := UnpackPositionalArgs(b.Name(), args, kwargs, 0); err != nil {
+ 		return nil, err
+ 	}
+@@ -1499,9 +1499,18 @@ func string_iterable(_ *Thread, b *Builtin, args Tuple, kwargs []Tuple) (Value,
+ 	codepoints := b.Name()[0] == 'c'
+ 	if codepoints {
+ 		return stringCodepoints{s, ords}, nil
+-	} else {
+-		return stringElems{s, ords}, nil
+ 	}
++	elems := stringElems{s, ords}
++	if thread != nil && thread.StringElemsAsList && !ords {
++		list := make([]Value, len(s))
++		for i := range list {
++			list[i] = elems.Index(i)
++		}
++		frozen := NewList(list)
++		frozen.Freeze()
++		return frozen, nil
++	}
++	return elems, nil
+ }
+ 
+ // bytes_elems returns an unspecified iterable value whose
+diff --git a/starlark/string_elems_test.go b/starlark/string_elems_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..e490788a6faf8634b839cd25c0fbb8ea2a685080
+--- /dev/null
++++ b/starlark/string_elems_test.go
+@@ -0,0 +1,111 @@
++// Copyright 2027 Alberto Cavalcante. All rights reserved.
++// Use of this source code is governed by a BSD-style
++// license that can be found in the LICENSE file.
++
++package starlark_test
++
++import (
++	"strings"
++	"testing"
++
++	"go.starlark.net/starlark"
++	"go.starlark.net/syntax"
++)
++
++func evalElems(expr string, asList bool) (starlark.Value, error) {
++	thread := &starlark.Thread{StringElemsAsList: asList}
++	return starlark.EvalOptions(&syntax.FileOptions{}, thread, "elems.star", expr, nil)
++}
++
++func TestStringElemsAsList(t *testing.T) {
++	for expr, want := range map[string]string{
++		`type("ab.c".elems())`:                               `"list"`,
++		`"ab.c".elems()`:                                     `["a", "b", ".", "c"]`,
++		`"ab.c".elems() == ["a", "b", ".", "c"]`:             `True`,
++		`"ab.c".elems() == "ab.c".elems()`:                   `True`,
++		`"ab.c".elems()[0] + "ab.c".elems()[-1]`:             `"ac"`,
++		`"ab.c".elems()[1:3]`:                                `["b", "."]`,
++		`"ab.c".elems()[::2]`:                                `["a", "."]`,
++		`"ab.c".elems()[::-1]`:                               `["c", ".", "b", "a"]`,
++		`len("ab.c".elems())`:                                `4`,
++		`"b" in "ab.c".elems()`:                              `True`,
++		`"x" in "ab.c".elems()`:                              `False`,
++		`[c for c in "ab".elems()]`:                          `["a", "b"]`,
++		`"ab".elems() + ["c"]`:                               `["a", "b", "c"]`,
++		`"ab".elems().index("b")`:                            `1`,
++		`bool("".elems())`:                                   `False`,
++		`len("é".elems())`:                                   `2`, // one string per byte
++		`(lambda x: (x.append("c"), x))("ab".elems()[:])[1]`: `["a", "b", "c"]`,
++
++		// The other iterables of a string stay as they are.
++		`type("ab".elem_ords())`:  `"string.elems"`,
++		`type("ab".codepoints())`: `"string.codepoints"`,
++	} {
++		got, err := evalElems(expr, true)
++		if err != nil {
++			t.Errorf("%s: %v", expr, err)
++		} else if got.String() != want {
++			t.Errorf("%s = %s, want %s", expr, got, want)
++		}
++	}
++
++	for expr, want := range map[string]string{
++		`"ab".elems().append("c")`: "frozen",
++		`{"ab".elems(): 1}`:        "unhashable",
++		`"ab".elems()[2]`:          "out of range",
++	} {
++		if got, err := evalElems(expr, true); err == nil || !strings.Contains(err.Error(), want) {
++			t.Errorf("%s = %v, %v; want an error with %q", expr, got, err, want)
++		}
++	}
++}
++
++// A function uses the option of the thread that calls it, not of the thread that
++// loaded its module.
++func TestStringElemsCallingThread(t *testing.T) {
++	for _, asList := range []bool{false, true} {
++		loader := &starlark.Thread{StringElemsAsList: !asList}
++		globals, err := starlark.ExecFileOptions(&syntax.FileOptions{}, loader, "elems.star", `
++def kind():
++    return type("ab".elems())
++`, nil)
++		if err != nil {
++			t.Fatal(err)
++		}
++		want := starlark.String("string.elems")
++		if asList {
++			want = "list"
++		}
++		caller := &starlark.Thread{StringElemsAsList: asList}
++		if got, err := starlark.Call(caller, globals["kind"], nil, nil); err != nil || got != want {
++			t.Errorf("StringElemsAsList %t: type = %v, %v; want %s", asList, got, err, want)
++		}
++	}
++}
++
++// Like other builtins, elems does not charge the budget. See fork/BUDGET.md.
++func TestStringElemsUncharged(t *testing.T) {
++	thread := &starlark.Thread{
++		StringElemsAsList: true,
++		Budget:            starlark.NewBudget(starlark.BudgetUsage{Bytes: 1, Elements: 1}),
++	}
++	got, err := starlark.EvalOptions(&syntax.FileOptions{}, thread, "elems.star", `"abcd".elems()`, nil)
++	if err != nil || got.(*starlark.List).Len() != 4 || thread.Budget.Usage() != (starlark.BudgetUsage{}) {
++		t.Errorf("elems = %v, %v, usage %+v; want four strings and no charge", got, err, thread.Budget.Usage())
++	}
++}
++
++func TestStringElemsDefault(t *testing.T) {
++	for expr, want := range map[string]string{
++		`type("ab".elems())`: `"string.elems"`,
++		`"ab".elems()`:       `"ab".elems()`,
++		`list("ab".elems())`: `["a", "b"]`,
++	} {
++		if got, err := evalElems(expr, false); err != nil || got.String() != want {
++			t.Errorf("%s = %v, %v; want %s", expr, got, err, want)
++		}
++	}
++	if got, err := evalElems(`"ab".elems()[:]`, false); err == nil {
++		t.Errorf("a slice = %v, want an error", got)
++	}
++}

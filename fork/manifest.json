@@ -393,6 +393,21 @@
         "go run ./fork -revision HEAD"
       ],
       "upstream_disposition": "independent fork API/maintenance"
+    },
+    {
+      "id": "string-elems-list",
+      "file": "029-string-elems-list.patch",
+      "sha256": "17604ec024a3099884ff7ea38a6418beb55efb73bd401613300a58c74c6284d5",
+      "reason": "Let a host ask for the list that string.elems returns in Bazel; the spec's opaque iterable stays the default.",
+      "dependencies": [
+        "sequence-growth-budget",
+        "loop-sites"
+      ],
+      "tests": [
+        "go test ./starlark ./repl -run StringElems",
+        "go run ./fork -revision HEAD"
+      ],
+      "upstream_disposition": "fork-only API"
     }
   ]
 }

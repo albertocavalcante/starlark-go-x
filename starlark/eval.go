@@ -56,6 +56,12 @@ type Thread struct {
 	// See BudgetUsage for the intentionally limited accounting coverage.
 	Budget *Budget
 
+	// StringElemsAsList makes string.elems return a frozen list, as Bazel does.
+	// By default it returns an opaque iterable, as the Starlark spec says.
+	// The thread that calls elems decides, so set it on every thread, including
+	// those that a Load function creates.
+	StringElemsAsList bool
+
 	// OnExec is called before each bytecode instruction is executed, if non-nil.
 	// This hook enables coverage instrumentation, debugging, and tracing.
 	// The callback receives the executing function and program counter;

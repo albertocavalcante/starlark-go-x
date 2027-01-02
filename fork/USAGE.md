@@ -172,6 +172,27 @@ charges are not actual Go allocations, retained heap or RSS. Budget success does
 not qualify an untrusted program as memory-bounded. Keep input/output/concurrency
 bounds and isolated worker controls appropriate to the host's trust model.
 
+## Return a list from `string.elems`
+
+In Bazel, `"ab".elems()` is an immutable list, so programs slice it and compare
+it with other lists. The Starlark spec says it is an opaque iterable, which is
+also the default here. To run code written for Bazel, set an option on the thread:
+
+```go
+thread := &starlark.Thread{StringElemsAsList: true}
+```
+
+The list is frozen and has one string for each byte. `elem_ords`, `codepoints`
+and `codepoint_ords` do not change.
+
+The option of the thread that **calls** `elems` decides, also for a function from a
+module that another thread loaded. Set it on every thread, including the threads
+that your `Load` function creates. `repl.MakeLoad` and `repl.MakeLoadOptions` copy
+it to the threads of loaded modules.
+
+A budget does not charge for this list, as for other builtins. See
+[the unmetered paths](BUDGET.md).
+
 ## Annotation boundary
 
 The default `syntax.FileOptions` rejects annotation syntax. With
