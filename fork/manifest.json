@@ -366,6 +366,20 @@
         "go run ./fork -revision HEAD"
       ],
       "upstream_disposition": "independent fork API/maintenance"
+    },
+    {
+      "id": "resolve-error-kinds",
+      "file": "028-resolve-error-kinds.patch",
+      "sha256": "24260597a5d9b12702d36f50df44402ec6ddc6e6620ac74f7e356334b2fdca0c",
+      "reason": "Give resolver errors a kind and the suggested name, so that callers need not parse messages.",
+      "dependencies": [
+        "resolver-spelling"
+      ],
+      "tests": [
+        "go test ./resolve -run TestErrorKinds",
+        "go run ./fork -revision HEAD"
+      ],
+      "upstream_disposition": "independent fork API/maintenance"
     }
   ]
 }

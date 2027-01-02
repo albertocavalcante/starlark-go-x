@@ -1,0 +1,146 @@
+diff --git a/resolve/resolve.go b/resolve/resolve.go
+index 7c3cd840ade4b99b2c71d4c628e541099299fbdb..13594ff66ba7b58a522519903b32a033aa474573 100644
+--- a/resolve/resolve.go
++++ b/resolve/resolve.go
+@@ -140,7 +140,7 @@ func File(file *syntax.File, isPredeclared, isUniversal func(name string) bool)
+ // non-empty initial global block, as occurs in a REPL.
+ func REPLChunk(file *syntax.File, isGlobal, isPredeclared, isUniversal func(name string) bool) error {
+ 	if file.Options.Types == syntax.TypesEnabled {
+-		return ErrorList{{syntax.MakePosition(&file.Path, 1, 1), "static type checking is not supported"}}
++		return ErrorList{{Pos: syntax.MakePosition(&file.Path, 1, 1), Msg: "static type checking is not supported"}}
+ 	}
+ 	r := newResolver(file.Options, isGlobal, isPredeclared, isUniversal)
+ 	r.stmts(file.Stmts)
+@@ -177,7 +177,7 @@ func Expr(expr syntax.Expr, isPredeclared, isUniversal func(name string) bool) (
+ // The isPredeclared and isUniversal predicates behave as for the File function
+ func ExprOptions(opts *syntax.FileOptions, expr syntax.Expr, isPredeclared, isUniversal func(name string) bool) ([]*Binding, error) {
+ 	if opts.Types == syntax.TypesEnabled {
+-		return nil, ErrorList{{syntax.Start(expr), "static type checking is not supported"}}
++		return nil, ErrorList{{Pos: syntax.Start(expr), Msg: "static type checking is not supported"}}
+ 	}
+ 	r := newResolver(opts, nil, isPredeclared, isUniversal)
+ 	r.expr(expr)
+@@ -196,10 +196,23 @@ func (e ErrorList) Error() string { return e[0].Error() }
+ 
+ // An Error describes the nature and position of a resolver error.
+ type Error struct {
+-	Pos syntax.Position
+-	Msg string
++	Pos  syntax.Position
++	Msg  string
++	Kind ErrorKind
++	Hint string // for UndefinedName: a similar name that is defined, or ""
+ }
+ 
++// An ErrorKind tells apart the errors that a caller may treat in its own way,
++// so that it need not read Msg.
++type ErrorKind uint8
++
++const (
++	OtherError    ErrorKind = iota
++	UndefinedName           // a name has no binding
++	Reassigned              // a top-level name is bound again
++	PrivateLoad             // a load statement names a symbol that starts with "_"
++)
++
+ func (e Error) Error() string { return e.Pos.String() + ": " + e.Msg }
+ 
+ func newResolver(options *syntax.FileOptions, isGlobal, isPredeclared, isUniversal func(name string) bool) *resolver {
+@@ -313,7 +326,11 @@ func (b *block) String() string {
+ }
+ 
+ func (r *resolver) errorf(posn syntax.Position, format string, args ...any) {
+-	r.errors = append(r.errors, Error{posn, fmt.Sprintf(format, args...)})
++	r.errorKind(OtherError, posn, format, args...)
++}
++
++func (r *resolver) errorKind(kind ErrorKind, posn syntax.Position, format string, args ...any) {
++	r.errors = append(r.errors, Error{Pos: posn, Msg: fmt.Sprintf(format, args...), Kind: kind})
+ }
+ 
+ // A use records an identifier and the environment in which it appears.
+@@ -346,7 +363,7 @@ func (r *resolver) bind(id *syntax.Ident) bool {
+ 			}
+ 		}
+ 		if ok && !r.options.GlobalReassign {
+-			r.errorf(id.NamePos, "cannot reassign %s %s declared at %s",
++			r.errorKind(Reassigned, id.NamePos, "cannot reassign %s %s declared at %s",
+ 				bind.Scope, id.Name, bind.First.NamePos)
+ 		}
+ 		id.Binding = bind
+@@ -459,10 +476,12 @@ func (r *resolver) useToplevel(use use) (bind *Binding) {
+ 	} else {
+ 		bind = &Binding{Scope: Undefined}
+ 		var hint string
+-		if n := r.spellcheck(use); n != "" {
++		n := r.spellcheck(use)
++		if n != "" {
+ 			hint = fmt.Sprintf(" (did you mean %s?)", n)
+ 		}
+-		r.errorf(id.NamePos, "undefined: %s%s", id.Name, hint)
++		r.errorKind(UndefinedName, id.NamePos, "undefined: %s%s", id.Name, hint)
++		r.errors[len(r.errors)-1].Hint = n
+ 	}
+ 	id.Binding = bind
+ 	return bind
+@@ -599,7 +618,7 @@ func (r *resolver) stmt(stmt syntax.Stmt) {
+ 				continue
+ 			}
+ 			if from.Name[0] == '_' {
+-				r.errorf(from.NamePos, "load: names with leading underscores are not exported: %s", from.Name)
++				r.errorKind(PrivateLoad, from.NamePos, "load: names with leading underscores are not exported: %s", from.Name)
+ 			}
+ 
+ 			id := stmt.To[i]
+@@ -609,7 +628,7 @@ func (r *resolver) stmt(stmt syntax.Stmt) {
+ 				// "Global" in AllowGlobalReassign is a misnomer for "toplevel".
+ 				// Sadly we can't report the previous declaration
+ 				// as id.Binding may not be set yet.
+-				r.errorf(id.NamePos, "cannot reassign top-level %s", id.Name)
++				r.errorKind(Reassigned, id.NamePos, "cannot reassign top-level %s", id.Name)
+ 			}
+ 		}
+ 
+diff --git a/resolve/resolve_test.go b/resolve/resolve_test.go
+index 31bba1832a4ba5381843999a552e330fb6f387bf..0813a54ce18f72392be5c7eb528a2fa61c4f0152 100644
+--- a/resolve/resolve_test.go
++++ b/resolve/resolve_test.go
+@@ -51,6 +51,38 @@ func TestResolve(t *testing.T) {
+ 	}
+ }
+ 
++func TestErrorKinds(t *testing.T) {
++	loadGlobal := &syntax.FileOptions{LoadBindsGlobally: true}
++	for _, test := range []struct {
++		src  string
++		opts *syntax.FileOptions
++		kind resolve.ErrorKind
++		hint string
++	}{
++		{"zzz", nil, resolve.UndefinedName, ""},
++		{"count = 1; coumt", nil, resolve.UndefinedName, "count"},
++		{"x = 1; x = 2", nil, resolve.Reassigned, ""},
++		{"load('m', 'x'); x = 2", nil, resolve.Reassigned, ""},
++		{"load('m', 'x'); load('n', 'x')", nil, resolve.Reassigned, ""},
++		{"load('m', 'x'); load('n', 'x')", loadGlobal, resolve.Reassigned, ""},
++		{"load('m', x='_x')", nil, resolve.PrivateLoad, ""},
++		{"return", nil, resolve.OtherError, ""},
++	} {
++		opts := test.opts
++		if opts == nil {
++			opts = new(syntax.FileOptions)
++		}
++		f, err := opts.Parse("x.star", test.src, 0)
++		if err != nil {
++			t.Fatal(err)
++		}
++		errs, _ := resolve.File(f, isPredeclared, isUniversal).(resolve.ErrorList)
++		if len(errs) != 1 || errs[0].Kind != test.kind || errs[0].Hint != test.hint {
++			t.Errorf("%s: got %+v, want one error of kind %d with hint %q", test.src, errs, test.kind, test.hint)
++		}
++	}
++}
++
+ func TestDefVarargsAndKwargsSet(t *testing.T) {
+ 	source := "def f(*args, **kwargs): pass\n"
+ 	file, err := syntax.Parse("foo.star", source, 0)
