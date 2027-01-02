@@ -368,6 +368,18 @@
       "upstream_disposition": "independent fork API/maintenance"
     },
     {
+      "id": "nul-byte",
+      "file": "027-nul-byte.patch",
+      "sha256": "6f71fa83d24e9aac7569760a3181f7d01165ec7f7da563cb75a244f9609a167a",
+      "reason": "Report a NUL byte as an error; the scanner took it for the end of the file and ignored the rest.",
+      "dependencies": [],
+      "tests": [
+        "go test ./syntax -run TestScanner",
+        "go run ./fork -revision HEAD"
+      ],
+      "upstream_disposition": "upstream bugfix candidate for google/starlark-go"
+    },
+    {
       "id": "resolve-error-kinds",
       "file": "028-resolve-error-kinds.patch",
       "sha256": "0756e6b58c21bc5d05d0c95e2440dc13ab3cfe3ff619baab48e7bd91368e7b59",

@@ -538,8 +538,8 @@ start:
 			}
 		}
 
-		// The third clause matches EOF.
-		if c == '#' || c == '\n' || c == 0 {
+		// The third clause matches EOF, but not a NUL byte in the input.
+		if c == '#' || c == '\n' || c == 0 && len(sc.rest) == 0 {
 			blank = true
 		}
 
@@ -592,7 +592,7 @@ start:
 			sc.startToken(val)
 		}
 		// Consume up to newline (included).
-		for c != 0 && c != '\n' {
+		for c != '\n' && (c != 0 || len(sc.rest) > 0) {
 			sc.readRune()
 			c = sc.peekRune()
 		}
@@ -636,8 +636,8 @@ start:
 		return NEWLINE
 	}
 
-	// end of file
-	if c == 0 {
+	// end of file (peekRune also returns 0 for a NUL byte in the input)
+	if c == 0 && len(sc.rest) == 0 {
 		// Emit OUTDENTs for unfinished indentation,
 		// preceded by a NEWLINE if we haven't just emitted one.
 		if len(sc.indentstk) > 1 {

@@ -1,0 +1,55 @@
+diff --git a/syntax/scan.go b/syntax/scan.go
+index cc7514edf07d87872df5e2a621f22189164bf404..bfcf1188ae5e657870f3ef240eddec410ca7bce5 100644
+--- a/syntax/scan.go
++++ b/syntax/scan.go
+@@ -538,8 +538,8 @@ start:
+ 			}
+ 		}
+ 
+-		// The third clause matches EOF.
+-		if c == '#' || c == '\n' || c == 0 {
++		// The third clause matches EOF, but not a NUL byte in the input.
++		if c == '#' || c == '\n' || c == 0 && len(sc.rest) == 0 {
+ 			blank = true
+ 		}
+ 
+@@ -592,7 +592,7 @@ start:
+ 			sc.startToken(val)
+ 		}
+ 		// Consume up to newline (included).
+-		for c != 0 && c != '\n' {
++		for c != '\n' && (c != 0 || len(sc.rest) > 0) {
+ 			sc.readRune()
+ 			c = sc.peekRune()
+ 		}
+@@ -636,8 +636,8 @@ start:
+ 		return NEWLINE
+ 	}
+ 
+-	// end of file
+-	if c == 0 {
++	// end of file (peekRune also returns 0 for a NUL byte in the input)
++	if c == 0 && len(sc.rest) == 0 {
+ 		// Emit OUTDENTs for unfinished indentation,
+ 		// preceded by a NEWLINE if we haven't just emitted one.
+ 		if len(sc.indentstk) > 1 {
+diff --git a/syntax/scan_test.go b/syntax/scan_test.go
+index 93f48d8b72a3e2fbcf8fdf04b1e74aef16888fd7..5b038a1d1f82a6b78fc862da5478aff7eb3161fa 100644
+--- a/syntax/scan_test.go
++++ b/syntax/scan_test.go
+@@ -259,6 +259,15 @@ pass`, "pass newline pass EOF"}, // consecutive newlines are consolidated
+ 		{"0123.1", `1.231000e+02 EOF`},
+ 		// github.com/google/skylark/issues/16
+ 		{"x ! 0", "foo.star:1:3: unexpected input character '!'"},
++		// A NUL byte is not the end of the file.
++		{"x\x00y", "foo.star:1:2: unexpected input character '\\x00'"},
++		{"x\n\x00\ny", "foo.star:2:1: unexpected input character '\\x00'"},
++		{"if x:\n  y\n\x00", "foo.star:3:1: unexpected input character '\\x00'"},
++		{"x\x00", "foo.star:1:2: unexpected input character '\\x00'"},
++		{"(\x00)", "foo.star:1:2: unexpected input character '\\x00'"},
++		{"x # a\x00b\ny", "x newline y EOF"},
++		{"x # a\x00", "x EOF"},
++		{"'a\x00b'", `"a\x00b" EOF`},
+ 		// github.com/google/starlark-go/issues/80
+ 		{"([{<>}])", "( [ { < > } ] ) EOF"},
+ 		{"f();", "f ( ) ; EOF"},
