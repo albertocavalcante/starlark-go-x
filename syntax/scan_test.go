@@ -259,6 +259,15 @@ pass`, "pass newline pass EOF"}, // consecutive newlines are consolidated
 		{"0123.1", `1.231000e+02 EOF`},
 		// github.com/google/skylark/issues/16
 		{"x ! 0", "foo.star:1:3: unexpected input character '!'"},
+		// A NUL byte is not the end of the file.
+		{"x\x00y", "foo.star:1:2: unexpected input character '\\x00'"},
+		{"x\n\x00\ny", "foo.star:2:1: unexpected input character '\\x00'"},
+		{"if x:\n  y\n\x00", "foo.star:3:1: unexpected input character '\\x00'"},
+		{"x\x00", "foo.star:1:2: unexpected input character '\\x00'"},
+		{"(\x00)", "foo.star:1:2: unexpected input character '\\x00'"},
+		{"x # a\x00b\ny", "x newline y EOF"},
+		{"x # a\x00", "x EOF"},
+		{"'a\x00b'", `"a\x00b" EOF`},
 		// github.com/google/starlark-go/issues/80
 		{"([{<>}])", "( [ { < > } ] ) EOF"},
 		{"f();", "f ( ) ; EOF"},
