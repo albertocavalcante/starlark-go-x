@@ -1,4 +1,4 @@
-// Copyright 2026 Alberto Cavalcante. All rights reserved.
+// Copyright 2027 Alberto Cavalcante. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
@@ -57,6 +57,41 @@ func TestStringElemsAsList(t *testing.T) {
 		if got, err := evalElems(expr, true); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s = %v, %v; want an error with %q", expr, got, err, want)
 		}
+	}
+}
+
+// A function uses the option of the thread that calls it, not of the thread that
+// loaded its module.
+func TestStringElemsCallingThread(t *testing.T) {
+	for _, asList := range []bool{false, true} {
+		loader := &starlark.Thread{StringElemsAsList: !asList}
+		globals, err := starlark.ExecFileOptions(&syntax.FileOptions{}, loader, "elems.star", `
+def kind():
+    return type("ab".elems())
+`, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := starlark.String("string.elems")
+		if asList {
+			want = "list"
+		}
+		caller := &starlark.Thread{StringElemsAsList: asList}
+		if got, err := starlark.Call(caller, globals["kind"], nil, nil); err != nil || got != want {
+			t.Errorf("StringElemsAsList %t: type = %v, %v; want %s", asList, got, err, want)
+		}
+	}
+}
+
+// Like other builtins, elems does not charge the budget. See fork/BUDGET.md.
+func TestStringElemsUncharged(t *testing.T) {
+	thread := &starlark.Thread{
+		StringElemsAsList: true,
+		Budget:            starlark.NewBudget(starlark.BudgetUsage{Bytes: 1, Elements: 1}),
+	}
+	got, err := starlark.EvalOptions(&syntax.FileOptions{}, thread, "elems.star", `"abcd".elems()`, nil)
+	if err != nil || got.(*starlark.List).Len() != 4 || thread.Budget.Usage() != (starlark.BudgetUsage{}) {
+		t.Errorf("elems = %v, %v, usage %+v; want four strings and no charge", got, err, thread.Budget.Usage())
 	}
 }
 

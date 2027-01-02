@@ -168,6 +168,8 @@ func MakeLoad() func(thread *starlark.Thread, module string) (starlark.StringDic
 // MakeLoadOptions returns a simple sequential implementation of module loading
 // suitable for use in the REPL.
 // Each function returned by MakeLoadOptions accesses a distinct private cache.
+// A module runs with the Load and StringElemsAsList of the thread that loads it
+// first.
 func MakeLoadOptions(opts *syntax.FileOptions) func(thread *starlark.Thread, module string) (starlark.StringDict, error) {
 	type entry struct {
 		globals starlark.StringDict
@@ -188,7 +190,11 @@ func MakeLoadOptions(opts *syntax.FileOptions) func(thread *starlark.Thread, mod
 			cache[module] = nil
 
 			// Load it.
-			thread := &starlark.Thread{Name: "exec " + module, Load: thread.Load}
+			thread := &starlark.Thread{
+				Name:              "exec " + module,
+				Load:              thread.Load,
+				StringElemsAsList: thread.StringElemsAsList,
+			}
 			globals, err := starlark.ExecFileOptions(opts, thread, module, nil, nil)
 			e = &entry{globals, err}
 

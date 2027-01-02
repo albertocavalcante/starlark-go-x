@@ -182,8 +182,16 @@ also the default here. To run code written for Bazel, set an option on the threa
 thread := &starlark.Thread{StringElemsAsList: true}
 ```
 
-`elem_ords`, `codepoints` and `codepoint_ords` do not change. The list has one
-string for each byte.
+The list is frozen and has one string for each byte. `elem_ords`, `codepoints`
+and `codepoint_ords` do not change.
+
+The option of the thread that **calls** `elems` decides, also for a function from a
+module that another thread loaded. Set it on every thread, including the threads
+that your `Load` function creates. `repl.MakeLoad` and `repl.MakeLoadOptions` copy
+it to the threads of loaded modules.
+
+A budget does not charge for this list, as for other builtins. See
+[the unmetered paths](BUDGET.md).
 
 ## Annotation boundary
 

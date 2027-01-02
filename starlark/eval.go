@@ -58,6 +58,8 @@ type Thread struct {
 
 	// StringElemsAsList makes string.elems return a frozen list, as Bazel does.
 	// By default it returns an opaque iterable, as the Starlark spec says.
+	// The thread that calls elems decides, so set it on every thread, including
+	// those that a Load function creates.
 	StringElemsAsList bool
 
 	// OnExec is called before each bytecode instruction is executed, if non-nil.

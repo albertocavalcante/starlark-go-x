@@ -31,7 +31,7 @@ This is operation accounting, not a source-text cost model.
 | --- | --- |
 | Mutable list `+= iterable`, `append`, `extend`, `insert` | Define append versus capacity units, exact-size fast paths, arbitrary/lying iterable behavior, self-extension, frozen/active-iterator errors, iterator cleanup and partial mutation |
 | Tuple literals and compiler-generated tuples | Separate user output from closure/default/call machinery, preserve diagnostics and frozen semantics |
-| Index/slice operations, conversions, joins, formatting and other ordinary builtins | Audit every allocation path; preserve validation order and bound intermediate outputs before allocation |
+| Index/slice operations, conversions, joins, formatting and other ordinary builtins, including the list that `string.elems` returns with `Thread.StringElemsAsList` | Audit every allocation path; preserve validation order and bound intermediate outputs before allocation |
 | Dict/set literals, comprehensions and mutation | Define duplicate/replacement units, hash/equality callbacks, collision work, failed insert behavior and resize bounds |
 | JSON and other library encoders/decoders | Bound input, nesting, expansion, streaming and temporary buffers with realistic valid documents |
 | BigInt arithmetic and numeric conversion | Bound bit length, intermediate arithmetic work and conversion output before allocation |
